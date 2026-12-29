@@ -518,6 +518,9 @@ def cmd_auth(
         pasted = input_fn("주소창의 URL 전체를 붙여넣고 Enter: ")
     except EOFError:
         pasted = ""
+    if not (pasted or "").strip():
+        print("[오류] 입력이 비어 있습니다. 주소창의 URL 전체를 붙여넣어야 합니다.", file=sys.stderr)
+        return 2
     code, error = extract_code(pasted)
     if error:
         print(f"[오류] 인증 URL에 error={error} 가 있습니다. 동의를 다시 진행하세요.", file=sys.stderr)
