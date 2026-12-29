@@ -154,7 +154,7 @@ class UploadService : Service() {
             Thread.sleep(5_000)
         }
         val delaySec = minOf(60L, 1L shl minOf(attempt, 6))
-        onStatus("연결 끊김 · ${delaySec}초 후 이어서 재시도 ($attempt/$MAX_FAILURES) · $message")
+        onStatus("연결 끊김 · ${delaySec}초 후 이어서 재시도 ($attempt/${MAX_FAILURES}) · $message")
         Thread.sleep(delaySec * 1000)
     }
 
@@ -223,7 +223,7 @@ class UploadService : Service() {
                         failures++
                         if (failures > MAX_FAILURES) {
                             throw UploadException(
-                                "업로드 실패 (연결 재시도 $MAX_FAILURES회 초과)",
+                                "업로드 실패 (연결 재시도 ${MAX_FAILURES}회 초과)",
                                 httpCode = r.httpCode, apiMessage = r.message, cause = r.cause)
                         }
                         waitBeforeRetry(failures, r.message, onStatus)
@@ -249,7 +249,7 @@ class UploadService : Service() {
                                     failures++
                                     if (failures > MAX_FAILURES) {
                                         throw UploadException(
-                                            "업로드 실패 (연결 재시도 $MAX_FAILURES회 초과)",
+                                            "업로드 실패 (연결 재시도 ${MAX_FAILURES}회 초과)",
                                             httpCode = q.httpCode, apiMessage = q.message, cause = q.cause)
                                     }
                                     waitBeforeRetry(failures, q.message, onStatus)
@@ -263,9 +263,9 @@ class UploadService : Service() {
             if (offset >= size) return
             sessionRestarts++
             if (sessionRestarts > MAX_SESSION_RESTARTS) {
-                throw UploadException("업로드 실패 (세션 만료 반복 · 새 세션 재시작 $MAX_SESSION_RESTARTS회 초과)")
+                throw UploadException("업로드 실패 (세션 만료 반복 · 새 세션 재시작 ${MAX_SESSION_RESTARTS}회 초과)")
             }
-            onStatus("업로드 세션 만료 · 새 세션으로 처음부터 다시 시작 ($sessionRestarts/$MAX_SESSION_RESTARTS)")
+            onStatus("업로드 세션 만료 · 새 세션으로 처음부터 다시 시작 ($sessionRestarts/${MAX_SESSION_RESTARTS})")
         }
     }
 
@@ -310,7 +310,7 @@ class UploadService : Service() {
                 failures++
                 if (failures > MAX_FAILURES) {
                     throw UploadException(
-                        "업로드 실패 (세션 시작 연결 재시도 $MAX_FAILURES회 초과)",
+                        "업로드 실패 (세션 시작 연결 재시도 ${MAX_FAILURES}회 초과)",
                         apiMessage = e.message ?: "", cause = e)
                 }
                 waitBeforeRetry(failures, "${e.javaClass.simpleName}: ${e.message}", onStatus)
