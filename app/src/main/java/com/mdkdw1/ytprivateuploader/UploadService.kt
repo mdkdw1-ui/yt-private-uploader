@@ -6,6 +6,10 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.accounts.Account
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
@@ -17,6 +21,7 @@ import com.google.android.gms.auth.UserRecoverableAuthException
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import org.json.JSONObject
 import java.io.FileNotFoundException
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.concurrent.thread
@@ -31,6 +36,8 @@ class UploadService : Service() {
         private const val CHANNEL = "upload"
         private const val NOTIF_ID = 1
         private const val CHUNK = 8 * 1024 * 1024
+        private const val MAX_FAILURES = 10
+        private const val MAX_SESSION_RESTARTS = 3
     }
 
     @Volatile private var running = false
@@ -59,7 +66,10 @@ class UploadService : Service() {
                     QueueStore.save(this, items)
                     saveStatus(QueueStore.summary(items))
                     try {
-                        upload(Uri.parse(item.uri), item.title, item.target) { pct ->
+                        upload(Uri.parse(item.uri), item.title, item.target, { msg ->
+                            notify(notification(msg, item.title, 0, true))
+                            saveStatus(QueueStore.summary(items) + "\n" + msg + " · " + item.title)
+                        }) { pct ->
                             val overall = ((index * 100 + pct) / items.size)
                             notify(notification(
                                 "전체 $overall% · ${index + 1}/${items.size}개 · 이 영상 $pct%",
@@ -103,10 +113,19 @@ class UploadService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun upload(uri: Uri, title: String, target: String, onProgress: (Int) -> Unit) {
-        val account = GoogleSignIn.getLastSignedInAccount(this)?.account
-            ?: throw UploadException("로그인 실패 (로그인된 계정 없음 · 앱에서 다시 로그인하세요)")
-        val token = try {
+    private sealed class ChunkResult {
+        data class Next(val offset: Long) : ChunkResult()
+        object Done : ChunkResult()
+        object Expired : ChunkResult()
+        object AuthExpired : ChunkResult()
+        data class Retryable(val message: String, val httpCode: Int = 0, val cause: Throwable? = null) : ChunkResult()
+    }
+
+    private fun fetchToken(account: Account, target: String, clearOld: String? = null): String {
+        if (clearOld != null) {
+            try { GoogleAuthUtil.clearToken(this, clearOld) } catch (_: Exception) { }
+        }
+        return try {
             GoogleAuthUtil.getToken(this, account, "oauth2:" + if (target == "drive") DRIVE_SCOPE else SCOPE)
         } catch (e: UserRecoverableAuthException) {
             throw e
@@ -119,11 +138,35 @@ class UploadService : Service() {
                 "토큰 오류 (액세스 토큰 발급 중 예외)",
                 apiMessage = e.message ?: "", cause = e)
         }
+    }
 
+    private fun isOnline(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    /** 네트워크 복구를 기다린 뒤 지수 백오프(2,4,8...최대 60초)만큼 쉰다. */
+    private fun waitBeforeRetry(attempt: Int, message: String, onStatus: (String) -> Unit) {
+        val deadline = System.currentTimeMillis() + 5 * 60_000L
+        while (!isOnline() && System.currentTimeMillis() < deadline) {
+            onStatus("네트워크 연결 대기 중 · $message")
+            Thread.sleep(5_000)
+        }
+        val delaySec = minOf(60L, 1L shl minOf(attempt, 6))
+        onStatus("연결 끊김 · ${delaySec}초 후 이어서 재시도 ($attempt/$MAX_FAILURES) · $message")
+        Thread.sleep(delaySec * 1000)
+    }
+
+    private fun upload(
+        uri: Uri, title: String, target: String,
+        onStatus: (String) -> Unit, onProgress: (Int) -> Unit
+    ) {
+        val account = GoogleSignIn.getLastSignedInAccount(this)?.account
+            ?: throw UploadException("로그인 실패 (로그인된 계정 없음 · 앱에서 다시 로그인하세요)")
+        var token = fetchToken(account, target)
         val size = querySize(uri)
         val mime = contentResolver.getType(uri) ?: "video/*"
-
-        // 1) resumable 세션 시작
         val metadata = if (target == "drive") {
             val ext = queryName(uri).substringAfterLast('.', "")
             val name = if (title.contains('.') || ext.isBlank()) title else "$title.$ext"
@@ -142,27 +185,135 @@ class UploadService : Service() {
             }.toString()
         }
 
-        val sessionUrl = startSession(token, metadata, size, mime, target)
+        var sessionRestarts = 0
+        var authRefreshed = false
+        while (true) {
+            val sessionUrl = try {
+                startSessionWithRetry(token, metadata, size, mime, target, onStatus)
+            } catch (e: UploadException) {
+                if (e.httpCode == 401 && !authRefreshed) {
+                    authRefreshed = true
+                    token = fetchToken(account, target, clearOld = token)
+                    continue
+                }
+                throw e
+            }
+            var offset = 0L
+            var failures = 0
+            var restartSession = false
+            while (offset < size) {
+                val length = minOf(CHUNK.toLong(), size - offset).toInt()
+                val buffer = readChunk(uri, offset, length)
+                when (val r = putChunk(sessionUrl, buffer, buffer.size, offset, size)) {
+                    is ChunkResult.Done -> return
+                    is ChunkResult.Next -> {
+                        if (r.offset > offset) failures = 0
+                        offset = r.offset
+                        onProgress(if (size > 0) (offset * 100 / size).toInt() else 100)
+                    }
+                    is ChunkResult.Expired -> { restartSession = true; break }
+                    is ChunkResult.AuthExpired -> {
+                        if (!authRefreshed) {
+                            authRefreshed = true
+                            token = fetchToken(account, target, clearOld = token)
+                        }
+                        restartSession = true; break
+                    }
+                    is ChunkResult.Retryable -> {
+                        failures++
+                        if (failures > MAX_FAILURES) {
+                            throw UploadException(
+                                "업로드 실패 (연결 재시도 $MAX_FAILURES회 초과)",
+                                httpCode = r.httpCode, apiMessage = r.message, cause = r.cause)
+                        }
+                        waitBeforeRetry(failures, r.message, onStatus)
+                        // 세션 상태를 조회해 서버가 받은 지점부터 이어간다.
+                        var resolved = false
+                        while (!resolved) {
+                            when (val q = querySession(sessionUrl, size)) {
+                                is ChunkResult.Done -> return
+                                is ChunkResult.Next -> {
+                                    offset = q.offset
+                                    onProgress(if (size > 0) (offset * 100 / size).toInt() else 100)
+                                    resolved = true
+                                }
+                                is ChunkResult.Expired -> { restartSession = true; resolved = true }
+                                is ChunkResult.AuthExpired -> {
+                                    if (!authRefreshed) {
+                                        authRefreshed = true
+                                        token = fetchToken(account, target, clearOld = token)
+                                    }
+                                    restartSession = true; resolved = true
+                                }
+                                is ChunkResult.Retryable -> {
+                                    failures++
+                                    if (failures > MAX_FAILURES) {
+                                        throw UploadException(
+                                            "업로드 실패 (연결 재시도 $MAX_FAILURES회 초과)",
+                                            httpCode = q.httpCode, apiMessage = q.message, cause = q.cause)
+                                    }
+                                    waitBeforeRetry(failures, q.message, onStatus)
+                                }
+                            }
+                        }
+                        if (restartSession) break
+                    }
+                }
+            }
+            if (offset >= size) return
+            sessionRestarts++
+            if (sessionRestarts > MAX_SESSION_RESTARTS) {
+                throw UploadException("업로드 실패 (세션 만료 반복 · 새 세션 재시작 $MAX_SESSION_RESTARTS회 초과)")
+            }
+            onStatus("업로드 세션 만료 · 새 세션으로 처음부터 다시 시작 ($sessionRestarts/$MAX_SESSION_RESTARTS)")
+        }
+    }
 
-        // 2) 청크 업로드 (308이면 Range 보고 이어서)
-        var offset = 0L
+    private fun readChunk(uri: Uri, offset: Long, length: Int): ByteArray {
         val input = contentResolver.openInputStream(uri)
             ?: throw FileNotFoundException("파일을 열 수 없습니다")
         input.use { stream ->
-            val buffer = ByteArray(CHUNK)
-            while (offset < size) {
-                val toRead = minOf(CHUNK.toLong(), size - offset).toInt()
-                var read = 0
-                while (read < toRead) {
-                    val n = stream.read(buffer, read, toRead - read)
-                    if (n < 0) break
-                    read += n
+            var skipped = 0L
+            while (skipped < offset) {
+                val n = stream.skip(offset - skipped)
+                if (n <= 0) {
+                    if (stream.read() < 0) throw IllegalStateException("파일 읽기가 중단됐습니다")
+                    skipped++
+                } else skipped += n
+            }
+            val buffer = ByteArray(length)
+            var read = 0
+            while (read < length) {
+                val n = stream.read(buffer, read, length - read)
+                if (n < 0) break
+                read += n
+            }
+            if (read == 0) throw IllegalStateException("파일 읽기가 중단됐습니다")
+            return if (read == length) buffer else buffer.copyOf(read)
+        }
+    }
+
+    private fun startSessionWithRetry(
+        token: String, metadata: String, size: Long, mime: String, target: String,
+        onStatus: (String) -> Unit
+    ): String {
+        var failures = 0
+        while (true) {
+            try {
+                return startSession(token, metadata, size, mime, target)
+            } catch (e: UploadException) {
+                if (e.httpCode != 429 && e.httpCode !in 500..599) throw e
+                failures++
+                if (failures > MAX_FAILURES) throw e
+                waitBeforeRetry(failures, "세션 시작 HTTP ${e.httpCode}", onStatus)
+            } catch (e: IOException) {
+                failures++
+                if (failures > MAX_FAILURES) {
+                    throw UploadException(
+                        "업로드 실패 (세션 시작 연결 재시도 $MAX_FAILURES회 초과)",
+                        apiMessage = e.message ?: "", cause = e)
                 }
-                if (read == 0) throw IllegalStateException("파일 읽기가 중단됐습니다")
-                val next = putChunk(sessionUrl, buffer, read, offset, size)
-                offset = next
-                val pct = if (size > 0) (offset * 100 / size).toInt() else 100
-                onProgress(pct)
+                waitBeforeRetry(failures, "${e.javaClass.simpleName}: ${e.message}", onStatus)
             }
         }
     }
@@ -195,33 +346,64 @@ class UploadService : Service() {
             ?: throw UploadException("세션 시작 실패 (업로드 세션 주소 Location 헤더 없음)", httpCode = code)
     }
 
-    /** 청크를 보내고 다음 오프셋을 반환한다. 308이면 서버 Range 기준. */
+    /** 청크를 보낸다. 연결 끊김·5xx·429는 Retryable로 돌려 호출자가 세션 조회 후 이어간다. */
     private fun putChunk(
         sessionUrl: String, buffer: ByteArray, length: Int, offset: Long, size: Long
-    ): Long {
-        val conn = (URL(sessionUrl).openConnection() as HttpURLConnection).apply {
-            requestMethod = "PUT"
-            doOutput = true
-            setFixedLengthStreamingMode(length)
-            setRequestProperty(
-                "Content-Range",
-                "bytes $offset-${offset + length - 1}/$size"
-            )
-            connectTimeout = 30_000
-            readTimeout = 120_000
+    ): ChunkResult {
+        return try {
+            val conn = (URL(sessionUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "PUT"
+                doOutput = true
+                setFixedLengthStreamingMode(length)
+                setRequestProperty("Content-Range", "bytes $offset-${offset + length - 1}/$size")
+                connectTimeout = 30_000
+                readTimeout = 120_000
+            }
+            conn.outputStream.use { it.write(buffer, 0, length) }
+            when (val code = conn.responseCode) {
+                200, 201 -> ChunkResult.Done
+                308 -> {
+                    val end = conn.getHeaderField("Range")?.substringAfterLast('-')?.toLongOrNull()
+                    ChunkResult.Next(if (end != null) end + 1 else offset + length)
+                }
+                404 -> ChunkResult.Expired
+                401 -> ChunkResult.AuthExpired
+                429, in 500..599 -> ChunkResult.Retryable("청크 업로드 HTTP $code", code)
+                else -> {
+                    val err = conn.errorStream?.bufferedReader()?.readText() ?: ""
+                    throw ErrorDetail.fromHttp("청크 업로드 실패", code, err)
+                }
+            }
+        } catch (e: IOException) {
+            ChunkResult.Retryable("${e.javaClass.simpleName}: ${e.message}", cause = e)
         }
-        conn.outputStream.use { it.write(buffer, 0, length) }
-        return when (val code = conn.responseCode) {
-            200, 201 -> size
-            308 -> {
-                val range = conn.getHeaderField("Range") // 예: bytes=0-8388607
-                val end = range?.substringAfterLast('-')?.toLongOrNull()
-                if (end != null) end + 1 else offset + length
+    }
+
+    /** resumable 세션 상태 조회: 빈 PUT + Content-Range bytes */size */
+    private fun querySession(sessionUrl: String, size: Long): ChunkResult {
+        return try {
+            val conn = (URL(sessionUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "PUT"
+                doOutput = true
+                setFixedLengthStreamingMode(0)
+                setRequestProperty("Content-Range", "bytes */$size")
+                connectTimeout = 30_000
+                readTimeout = 60_000
             }
-            else -> {
-                val err = conn.errorStream?.bufferedReader()?.readText() ?: ""
-                throw ErrorDetail.fromHttp("청크 업로드 실패", code, err)
+            conn.outputStream.use { }
+            when (val code = conn.responseCode) {
+                200, 201 -> ChunkResult.Done
+                308 -> {
+                    val end = conn.getHeaderField("Range")?.substringAfterLast('-')?.toLongOrNull()
+                    ChunkResult.Next(if (end != null) end + 1 else 0L)
+                }
+                404 -> ChunkResult.Expired
+                401 -> ChunkResult.AuthExpired
+                429, in 500..599 -> ChunkResult.Retryable("세션 조회 HTTP $code", code)
+                else -> ChunkResult.Retryable("세션 조회 HTTP $code", code)
             }
+        } catch (e: IOException) {
+            ChunkResult.Retryable("${e.javaClass.simpleName}: ${e.message}", cause = e)
         }
     }
 

@@ -13,7 +13,7 @@ data class QueueItem(
 )
 
 object QueueStore {
-    const val MAX = 5
+    const val MAX = 8
 
     fun load(context: Context): MutableList<QueueItem> {
         val raw = context.getSharedPreferences("upload", Context.MODE_PRIVATE)
