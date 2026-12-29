@@ -379,7 +379,7 @@ class UploadService : Service() {
         }
     }
 
-    /** resumable 세션 상태 조회: 빈 PUT + Content-Range bytes */size */
+    // resumable 세션 상태 조회: 빈 PUT, Content-Range는 전체 크기 기준
     private fun querySession(sessionUrl: String, size: Long): ChunkResult {
         return try {
             val conn = (URL(sessionUrl).openConnection() as HttpURLConnection).apply {
