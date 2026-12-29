@@ -483,6 +483,9 @@ def cmd_auth(
     input_fn=input,
 ) -> int:
     """헤드리스 SSH용 OAuth 1회 인증 — URL 출력 후 리다이렉트 URL을 붙여넣어 토큰 저장."""
+    # include_granted_scopes 로 기존 허용 스코프(drive.file, email 등)가 함께 돌아와도
+    # oauthlib 의 "Scope has changed" 경고로 토큰 교환이 실패하지 않게 한다.
+    os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
     client_secret_path = Path(client_secret_path)
     if not client_secret_path.exists():
         print(f"[오류] client_secret.json이 없습니다: {client_secret_path}", file=sys.stderr)

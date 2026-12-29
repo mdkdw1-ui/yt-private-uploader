@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import tempfile
 import types
@@ -442,6 +443,19 @@ class UploaderTestCase(unittest.TestCase):
         self.assertIn("2건", text)
         self.assertIn("auth_required", text)
         self.assertIn("False", text)
+
+    def test_cmd_auth_relaxes_oauthlib_scope_check(self):
+        # include_granted_scopes 로 기존 스코프가 함께 돌아와도 토큰 교환이 실패하지 않도록
+        # InstalledAppFlow 호출 전에 OAUTHLIB_RELAX_TOKEN_SCOPE=1 이 설정되어야 한다.
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("OAUTHLIB_RELAX_TOKEN_SCOPE", None)
+            code = uploader.cmd_auth(
+                client_secret_path=self.tmp / "missing_client_secret.json",
+                token_path=self.token_path,
+                state_path=self.state_path,
+            )
+            self.assertEqual(code, 2)
+            self.assertEqual(os.environ.get("OAUTHLIB_RELAX_TOKEN_SCOPE"), "1")
 
     def test_extract_code(self):
         code, err = uploader.extract_code("http://localhost/?code=4/0AbC-xyz&scope=https://x")
