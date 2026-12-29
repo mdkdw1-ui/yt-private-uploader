@@ -1,0 +1,7 @@
+*.keystore
+*.jks
+*.p12
+build/
+.gradle/
+local.properties
+sweep-evidence.txt
