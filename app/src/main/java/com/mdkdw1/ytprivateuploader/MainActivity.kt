@@ -1,6 +1,9 @@
 package com.mdkdw1.ytprivateuploader
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -19,6 +22,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Scope
 
 class MainActivity : AppCompatActivity() {
@@ -38,8 +42,18 @@ class MainActivity : AppCompatActivity() {
         try {
             val account = task.result
             toast("로그인 완료: ${account.email}")
+        } catch (e: ApiException) {
+            val detail = "분류: 로그인 실패 (Google Sign-In)\n" +
+                "statusCode: ${e.statusCode}\n" +
+                "예외: ${e.javaClass.name}: ${e.message}\n" +
+                "확인: Google Cloud OAuth에 이 앱의 SHA-1과 패키지(com.mdkdw1.ytprivateuploader) 등록, " +
+                "테스트 사용자에 이 계정 추가 여부 (statusCode 10=개발자 오류/OAuth 설정 불일치, 7=네트워크, 12501=사용자 취소)"
+            statusText.text = detail
+            toast("로그인 실패 statusCode=${e.statusCode} (자세한 사유는 화면 아래, 길게 눌러 복사)")
         } catch (e: Exception) {
-            toast("로그인 실패: ${e.message}\nGoogle Cloud OAuth에 이 앱의 SHA-1과 패키지(com.mdkdw1.ytprivateuploader)가 등록됐는지 확인하세요.")
+            val detail = ErrorDetail.fromThrowable("로그인 실패", e)
+            statusText.text = detail
+            toast("로그인 실패 (자세한 사유는 화면 아래, 길게 눌러 복사)")
         }
         refreshAccount()
     }
@@ -128,7 +142,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 syncTitles()
                 var n = 0
-                queue.forEach { if (it.status == "실패") { it.status = "대기"; n++ } }
+                queue.forEach { if (it.status == "실패") { it.status = "대기"; it.error = ""; n++ } }
                 QueueStore.save(this@MainActivity, queue)
                 renderQueue()
                 if (n == 0) toast("실패 항목이 없습니다") else startUpload()
@@ -136,7 +150,7 @@ class MainActivity : AppCompatActivity() {
         })
 
         root.addView(Button(this).apply {
-            text = "업데이트 확인 (현재 1.01)"
+            text = "업데이트 확인 (현재 1.02)"
             setOnClickListener {
                 Updater.check(this@MainActivity, true) { msg -> statusText.text = msg }
             }
@@ -145,6 +159,11 @@ class MainActivity : AppCompatActivity() {
         statusText = TextView(this).apply {
             textSize = 15f
             setPadding(0, pad, 0, 0)
+            setTextIsSelectable(true)
+            setOnLongClickListener {
+                copyText(text.toString())
+                true
+            }
         }
         root.addView(statusText)
 
@@ -216,6 +235,17 @@ class MainActivity : AppCompatActivity() {
             }
             titleInputs.add(input)
             queueContainer.addView(input)
+            if (item.error.isNotBlank()) {
+                queueContainer.addView(TextView(this).apply {
+                    text = "실패 사유 (길게 눌러 복사):\n${item.error}"
+                    textSize = 14f
+                    setTextIsSelectable(true)
+                    setOnLongClickListener {
+                        copyText(item.error)
+                        true
+                    }
+                })
+            }
         }
         val done = queue.count { it.status == "완료" }
         queueContainer.addView(TextView(this).apply {
@@ -247,6 +277,13 @@ class MainActivity : AppCompatActivity() {
             if (idx >= 0 && c.moveToFirst()) name = c.getString(idx) ?: name
         }
         return name
+    }
+
+    private fun copyText(s: String) {
+        if (s.isBlank()) return
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("실패 사유", s))
+        toast("실패 사유를 복사했습니다")
     }
 
     private fun toast(msg: String) =

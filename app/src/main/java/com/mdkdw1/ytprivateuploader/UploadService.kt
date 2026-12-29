@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.IBinder
 import android.provider.OpenableColumns
 import androidx.core.app.NotificationCompat
+import com.google.android.gms.auth.GoogleAuthException
 import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.UserRecoverableAuthException
 import com.google.android.gms.auth.api.signin.GoogleSignIn
@@ -53,6 +54,7 @@ class UploadService : Service() {
                 for ((index, item) in items.withIndex()) {
                     if (item.status != "대기") continue
                     item.status = "업로드 중"
+                    item.error = ""
                     QueueStore.save(this, items)
                     saveStatus(QueueStore.summary(items))
                     try {
@@ -65,13 +67,29 @@ class UploadService : Service() {
                                 "\n업로드 중 $pct% · ${item.title}")
                         }
                         item.status = "완료"
+                        item.error = ""
+                    } catch (e: UploadException) {
+                        item.status = "실패"
+                        item.error = e.detail()
+                        saveStatus("실패: ${item.title}\n${e.detail()}\n" +
+                            QueueStore.summary(items))
                     } catch (e: UserRecoverableAuthException) {
                         item.status = "실패"
-                        saveStatus("권한 승인이 필요합니다. 앱에서 다시 로그인하세요. (${e.message})\n" +
+                        item.error = ErrorDetail.fromThrowable(
+                            "권한 거부 (사용자 승인 필요 · 앱에서 다시 로그인해 권한을 허용하세요)", e)
+                        saveStatus("실패: ${item.title}\n${item.error}\n" +
+                            QueueStore.summary(items))
+                    } catch (e: GoogleAuthException) {
+                        item.status = "실패"
+                        item.error = ErrorDetail.fromThrowable(
+                            "토큰 오류 (Google 인증 실패 · 다시 로그인 필요)", e)
+                        saveStatus("실패: ${item.title}\n${item.error}\n" +
                             QueueStore.summary(items))
                     } catch (e: Exception) {
                         item.status = "실패"
-                        saveStatus("실패: ${item.title} (${e.message})\n" + QueueStore.summary(items))
+                        item.error = ErrorDetail.fromThrowable("업로드 실패", e)
+                        saveStatus("실패: ${item.title}\n${item.error}\n" +
+                            QueueStore.summary(items))
                     }
                     QueueStore.save(this, items)
                 }
@@ -86,8 +104,20 @@ class UploadService : Service() {
 
     private fun upload(uri: Uri, title: String, onProgress: (Int) -> Unit) {
         val account = GoogleSignIn.getLastSignedInAccount(this)?.account
-            ?: throw IllegalStateException("로그인된 계정이 없습니다. 앱에서 다시 로그인하세요.")
-        val token = GoogleAuthUtil.getToken(this, account, "oauth2:$SCOPE")
+            ?: throw UploadException("로그인 실패 (로그인된 계정 없음 · 앱에서 다시 로그인하세요)")
+        val token = try {
+            GoogleAuthUtil.getToken(this, account, "oauth2:$SCOPE")
+        } catch (e: UserRecoverableAuthException) {
+            throw e
+        } catch (e: GoogleAuthException) {
+            throw UploadException(
+                "토큰 오류 (액세스 토큰 발급 실패 · 다시 로그인 필요)",
+                apiMessage = e.message ?: "", cause = e)
+        } catch (e: Exception) {
+            throw UploadException(
+                "토큰 오류 (액세스 토큰 발급 중 예외)",
+                apiMessage = e.message ?: "", cause = e)
+        }
 
         val size = querySize(uri)
         val mime = contentResolver.getType(uri) ?: "video/*"
@@ -149,10 +179,10 @@ class UploadService : Service() {
         val code = conn.responseCode
         if (code != 200) {
             val err = conn.errorStream?.bufferedReader()?.readText() ?: ""
-            throw IllegalStateException("세션 시작 실패 HTTP $code $err")
+            throw ErrorDetail.fromHttp("세션 시작 실패", code, err)
         }
         return conn.getHeaderField("Location")
-            ?: throw IllegalStateException("업로드 세션 주소를 받지 못했습니다")
+            ?: throw UploadException("세션 시작 실패 (업로드 세션 주소 Location 헤더 없음)", httpCode = code)
     }
 
     /** 청크를 보내고 다음 오프셋을 반환한다. 308이면 서버 Range 기준. */
@@ -180,7 +210,7 @@ class UploadService : Service() {
             }
             else -> {
                 val err = conn.errorStream?.bufferedReader()?.readText() ?: ""
-                throw IllegalStateException("업로드 실패 HTTP $code $err")
+                throw ErrorDetail.fromHttp("청크 업로드 실패", code, err)
             }
         }
     }

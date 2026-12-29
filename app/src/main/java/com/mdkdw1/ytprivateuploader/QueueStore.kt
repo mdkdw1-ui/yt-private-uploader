@@ -7,7 +7,8 @@ import org.json.JSONObject
 data class QueueItem(
     val uri: String,
     var title: String,
-    var status: String = "대기" // 대기/업로드 중/완료/실패
+    var status: String = "대기", // 대기/업로드 중/완료/실패
+    var error: String = ""
 )
 
 object QueueStore {
@@ -22,7 +23,7 @@ object QueueStore {
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 list.add(QueueItem(o.getString("uri"), o.getString("title"),
-                    o.optString("status", "대기")))
+                    o.optString("status", "대기"), o.optString("error", "")))
             }
         } catch (_: Exception) { }
         return list
@@ -32,7 +33,7 @@ object QueueStore {
         val arr = JSONArray()
         items.take(MAX).forEach {
             arr.put(JSONObject().apply {
-                put("uri", it.uri); put("title", it.title); put("status", it.status)
+                put("uri", it.uri); put("title", it.title); put("status", it.status); put("error", it.error)
             })
         }
         context.getSharedPreferences("upload", Context.MODE_PRIVATE).edit()
@@ -42,7 +43,9 @@ object QueueStore {
     fun summary(items: List<QueueItem>): String {
         if (items.isEmpty()) return "선택된 동영상 없음"
         val done = items.count { it.status == "완료" }
-        return items.mapIndexed { i, it -> "${i + 1}. [${it.status}] ${it.title}" }
-            .joinToString("\n") + "\n전체 진행률: $done/${items.size} 완료"
+        return items.mapIndexed { i, it ->
+            "${i + 1}. [${it.status}] ${it.title}" +
+                if (it.error.isNotBlank()) "\n   실패 사유: ${it.error}" else ""
+        }.joinToString("\n") + "\n전체 진행률: $done/${items.size} 완료"
     }
 }
