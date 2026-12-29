@@ -23,7 +23,9 @@ import com.google.android.gms.common.api.Scope
 
 class MainActivity : AppCompatActivity() {
 
-    private var selectedUri: Uri? = null
+    private var queue: MutableList<QueueItem> = mutableListOf()
+    private lateinit var queueContainer: LinearLayout
+    private val titleInputs = mutableListOf<EditText>()
     private lateinit var accountText: TextView
     private lateinit var fileText: TextView
     private lateinit var statusText: TextView
@@ -43,20 +45,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val pickVideo = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            selectedUri = uri
-            try {
-                contentResolver.takePersistableUriPermission(
-                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: Exception) { }
-            val name = queryName(uri)
-            fileText.text = "선택됨: $name"
-            if (titleInput.text.isNullOrBlank()) {
-                titleInput.setText(name.substringBeforeLast('.'))
-            }
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val picked = uris.take(QueueStore.MAX)
+            if (uris.size > QueueStore.MAX) toast("최대 ${QueueStore.MAX}개까지만 선택됩니다")
+            queue = picked.map { uri ->
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: Exception) { }
+                QueueItem(uri.toString(), queryName(uri).substringBeforeLast('.'))
+            }.toMutableList()
+            QueueStore.save(this, queue)
+            renderQueue()
         }
     }
 
@@ -103,22 +105,41 @@ class MainActivity : AppCompatActivity() {
         })
 
         fileText = TextView(this).apply {
-            text = "선택된 동영상 없음"
+            text = "동영상을 최대 ${QueueStore.MAX}개까지 고르면 순서대로 비공개 업로드합니다"
             textSize = 16f
             setPadding(0, pad, 0, 0)
         }
         root.addView(fileText)
         root.addView(Button(this).apply {
-            text = "동영상 선택"
+            text = "동영상 선택 (최대 ${QueueStore.MAX}개)"
             setOnClickListener { pickVideo.launch(arrayOf("video/*")) }
         })
-
-        titleInput = EditText(this).apply { hint = "동영상 제목" }
+        queueContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(queueContainer)
+        titleInput = EditText(this).apply { visibility = android.view.View.GONE }
         root.addView(titleInput)
 
         root.addView(Button(this).apply {
-            text = "비공개로 백그라운드 업로드 시작"
+            text = "큐 순서대로 비공개 백그라운드 업로드 시작"
             setOnClickListener { startUpload() }
+        })
+        root.addView(Button(this).apply {
+            text = "실패 항목 재시도"
+            setOnClickListener {
+                syncTitles()
+                var n = 0
+                queue.forEach { if (it.status == "실패") { it.status = "대기"; n++ } }
+                QueueStore.save(this@MainActivity, queue)
+                renderQueue()
+                if (n == 0) toast("실패 항목이 없습니다") else startUpload()
+            }
+        })
+
+        root.addView(Button(this).apply {
+            text = "업데이트 확인 (현재 1.01)"
+            setOnClickListener {
+                Updater.check(this@MainActivity, true) { msg -> statusText.text = msg }
+            }
         })
 
         statusText = TextView(this).apply {
@@ -135,11 +156,16 @@ class MainActivity : AppCompatActivity() {
         ) {
             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+        queue = QueueStore.load(this)
+        renderQueue()
         refreshAccount()
+        Updater.check(this, false) { msg -> statusText.text = msg }
     }
 
     override fun onResume() {
         super.onResume()
+        queue = QueueStore.load(this)
+        if (::queueContainer.isInitialized) renderQueue()
         refreshAccount()
         statusText.text = getSharedPreferences("upload", MODE_PRIVATE)
             .getString("status", "업로드 기록 없음") ?: ""
@@ -162,20 +188,56 @@ class MainActivity : AppCompatActivity() {
         else "로그인 안 됨"
     }
 
+    private fun syncTitles() {
+        titleInputs.forEachIndexed { i, input ->
+            if (i < queue.size) {
+                val t = input.text.toString().trim()
+                if (t.isNotBlank()) queue[i].title = t
+            }
+        }
+    }
+
+    private fun renderQueue() {
+        if (!::queueContainer.isInitialized) return
+        queueContainer.removeAllViews()
+        titleInputs.clear()
+        if (queue.isEmpty()) {
+            queueContainer.addView(TextView(this).apply { text = "선택된 동영상 없음" })
+            return
+        }
+        queue.forEachIndexed { i, item ->
+            queueContainer.addView(TextView(this).apply {
+                text = "${i + 1}. [${item.status}]"
+                textSize = 15f
+            })
+            val input = EditText(this).apply {
+                setText(item.title)
+                hint = "${i + 1}번 동영상 제목"
+            }
+            titleInputs.add(input)
+            queueContainer.addView(input)
+        }
+        val done = queue.count { it.status == "완료" }
+        queueContainer.addView(TextView(this).apply {
+            text = "전체 진행률: $done/${queue.size} 완료"
+            textSize = 15f
+        })
+    }
+
     private fun startUpload() {
         val account = GoogleSignIn.getLastSignedInAccount(this)
         if (account == null) { toast("먼저 Google 계정 로그인하세요"); return }
-        val uri = selectedUri
-        if (uri == null) { toast("먼저 동영상을 선택하세요"); return }
-        val title = titleInput.text.toString().trim()
-            .ifBlank { queryName(uri).substringBeforeLast('.') }
-        val intent = Intent(this, UploadService::class.java).apply {
-            putExtra(UploadService.EXTRA_URI, uri.toString())
-            putExtra(UploadService.EXTRA_TITLE, title)
+        syncTitles()
+        if (queue.isEmpty()) { toast("먼저 동영상을 선택하세요"); return }
+        if (queue.none { it.status == "대기" }) {
+            toast("대기 항목이 없습니다. 실패 항목은 재시도를 누르세요"); return
         }
-        ContextCompat.startForegroundService(this, intent)
-        toast("백그라운드 업로드를 시작했습니다. 알림에서 진행률을 확인하세요.")
-        statusText.text = "업로드 시작: $title"
+        QueueStore.save(this, queue)
+        renderQueue()
+        ContextCompat.startForegroundService(
+            this, Intent(this, UploadService::class.java))
+        toast("큐 업로드를 시작했습니다. 알림에서 전체 진행률을 확인하세요.")
+        statusText.text = QueueStore.summary(queue)
     }
 
     private fun queryName(uri: Uri): String {

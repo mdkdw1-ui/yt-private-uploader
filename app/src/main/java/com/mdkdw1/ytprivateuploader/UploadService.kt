@@ -36,26 +36,47 @@ class UploadService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val uriStr = intent?.getStringExtra(EXTRA_URI)
-        val title = intent?.getStringExtra(EXTRA_TITLE) ?: "video"
         createChannel()
-        startForegroundCompat(notification("업로드 준비 중", title, 0, true))
-        if (uriStr == null) {
-            finish("업로드 실패: 파일이 지정되지 않았습니다")
-            return START_NOT_STICKY
-        }
+        startForegroundCompat(notification("업로드 준비 중", "유튜브 비공개 업로더", 0, true))
         if (running) {
             saveStatus("이미 업로드가 진행 중입니다. 끝나면 다시 시도하세요.")
+            return START_NOT_STICKY
+        }
+        val items = QueueStore.load(this)
+        if (items.none { it.status == "대기" }) {
+            finish("업로드할 대기 항목이 없습니다.\n" + QueueStore.summary(items))
             return START_NOT_STICKY
         }
         running = true
         thread {
             try {
-                upload(Uri.parse(uriStr), title)
-            } catch (e: UserRecoverableAuthException) {
-                finish("업로드 실패: 권한 승인이 필요합니다. 앱에서 다시 로그인해 youtube.upload 권한을 허용하세요. (${e.message})")
-            } catch (e: Exception) {
-                finish("업로드 실패: ${e.message}")
+                for ((index, item) in items.withIndex()) {
+                    if (item.status != "대기") continue
+                    item.status = "업로드 중"
+                    QueueStore.save(this, items)
+                    saveStatus(QueueStore.summary(items))
+                    try {
+                        upload(Uri.parse(item.uri), item.title) { pct ->
+                            val overall = ((index * 100 + pct) / items.size)
+                            notify(notification(
+                                "전체 $overall% · ${index + 1}/${items.size}개 · 이 영상 $pct%",
+                                item.title, overall, false))
+                            saveStatus(QueueStore.summary(items) +
+                                "\n업로드 중 $pct% · ${item.title}")
+                        }
+                        item.status = "완료"
+                    } catch (e: UserRecoverableAuthException) {
+                        item.status = "실패"
+                        saveStatus("권한 승인이 필요합니다. 앱에서 다시 로그인하세요. (${e.message})\n" +
+                            QueueStore.summary(items))
+                    } catch (e: Exception) {
+                        item.status = "실패"
+                        saveStatus("실패: ${item.title} (${e.message})\n" + QueueStore.summary(items))
+                    }
+                    QueueStore.save(this, items)
+                }
+                finish("큐 업로드 종료\n" + QueueStore.summary(items) +
+                    if (items.any { it.status == "실패" }) "\n실패 항목은 앱에서 재시도할 수 있습니다." else "")
             } finally {
                 running = false
             }
@@ -63,7 +84,7 @@ class UploadService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun upload(uri: Uri, title: String) {
+    private fun upload(uri: Uri, title: String, onProgress: (Int) -> Unit) {
         val account = GoogleSignIn.getLastSignedInAccount(this)?.account
             ?: throw IllegalStateException("로그인된 계정이 없습니다. 앱에서 다시 로그인하세요.")
         val token = GoogleAuthUtil.getToken(this, account, "oauth2:$SCOPE")
@@ -104,11 +125,9 @@ class UploadService : Service() {
                 val next = putChunk(sessionUrl, buffer, read, offset, size)
                 offset = next
                 val pct = if (size > 0) (offset * 100 / size).toInt() else 100
-                notify(notification("비공개 업로드 중 $pct%", title, pct, false))
-                saveStatus("업로드 중 $pct% · $title")
+                onProgress(pct)
             }
         }
-        finish("업로드 완료(비공개): $title")
     }
 
     private fun startSession(token: String, metadata: String, size: Long, mime: String): String {
