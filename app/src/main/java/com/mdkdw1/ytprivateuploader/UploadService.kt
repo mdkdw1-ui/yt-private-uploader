@@ -19,11 +19,13 @@ import com.google.android.gms.auth.GoogleAuthException
 import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.UserRecoverableAuthException
 import com.google.android.gms.auth.api.signin.GoogleSignIn
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import kotlin.concurrent.thread
 
 class UploadService : Service() {
@@ -32,7 +34,12 @@ class UploadService : Service() {
         const val EXTRA_URI = "uri"
         const val EXTRA_TITLE = "title"
         const val SCOPE = "https://www.googleapis.com/auth/youtube.upload"
-        const val DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file"
+        // YT-up 폴더는 앱 밖에서 만든 폴더라 drive.file 스코프로는 보이지 않으므로 drive 전체 스코프를 쓴다.
+        const val DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
+        // 구글 드라이브 업로드 대상 폴더(MyDrive 루트 > YT-up).
+        const val YT_UP_FOLDER_ID = "1wNjPdoiwU-VB2s0puwylnMNttgYJkoAI"
+        const val YT_UP_FOLDER_NAME = "YT-up"
+        private const val FOLDER_MIME = "application/vnd.google-apps.folder"
         private const val CHANNEL = "upload"
         private const val NOTIF_ID = 1
         private const val CHUNK = 8 * 1024 * 1024
@@ -41,6 +48,7 @@ class UploadService : Service() {
     }
 
     @Volatile private var running = false
+    @Volatile private var driveFolderId: String? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -87,7 +95,7 @@ class UploadService : Service() {
                     } catch (e: UserRecoverableAuthException) {
                         item.status = "실패"
                         item.error = ErrorDetail.fromThrowable(
-                            "권한 거부 (사용자 승인 필요 · 앱에서 다시 로그인해 권한을 허용하세요)", e)
+                            "권한 거부 (사용자 승인 필요 · 앱에서 로그아웃 후 다시 로그인해 Google Drive 권한을 허용하세요)", e)
                         saveStatus("실패: ${item.title}\n${item.error}\n" +
                             QueueStore.summary(items))
                     } catch (e: GoogleAuthException) {
@@ -167,10 +175,18 @@ class UploadService : Service() {
         var token = fetchToken(account, target)
         val size = querySize(uri)
         val mime = contentResolver.getType(uri) ?: "video/*"
+        val driveParentId: String? = if (target == "drive") {
+            val (folderId, refreshedToken) = resolveDriveFolder(account, token, onStatus)
+            token = refreshedToken
+            folderId
+        } else null
         val metadata = if (target == "drive") {
             val ext = queryName(uri).substringAfterLast('.', "")
             val name = if (title.contains('.') || ext.isBlank()) title else "$title.$ext"
-            JSONObject().apply { put("name", name) }.toString()
+            JSONObject().apply {
+                put("name", name)
+                put("parents", JSONArray().put(driveParentId))
+            }.toString()
         } else {
             JSONObject().apply {
                 put("snippet", JSONObject().apply {
@@ -267,6 +283,134 @@ class UploadService : Service() {
             }
             onStatus("업로드 세션 만료 · 새 세션으로 처음부터 다시 시작 ($sessionRestarts/${MAX_SESSION_RESTARTS})")
         }
+    }
+
+    private data class HttpResponse(val code: Int, val body: String)
+
+    private fun httpRequest(
+        method: String, url: String, token: String, body: String? = null, contentType: String? = null
+    ): HttpResponse {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = 30_000
+            readTimeout = 60_000
+            setRequestProperty("Authorization", "Bearer $token")
+            if (contentType != null) setRequestProperty("Content-Type", contentType)
+            if (body != null) doOutput = true
+        }
+        try {
+            if (body != null) conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            return HttpResponse(code, text)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * 드라이브 업로드 대상 폴더(YT-up)를 정한다.
+     * 1) YT_UP_FOLDER_ID 폴더가 살아 있으면 그대로 사용
+     * 2) 없으면(삭제·휴지통 등) 이름이 YT-up 인 폴더를 검색
+     * 3) 그것도 없으면 YT-up 폴더를 새로 만든다.
+     * 토큰이 401로 갱신되면 갱신된 토큰을 함께 돌려준다.
+     */
+    private fun resolveDriveFolder(
+        account: Account, token: String, onStatus: (String) -> Unit
+    ): Pair<String, String> {
+        var t = token
+        var authRefreshed = false
+        driveFolderId?.let { return it to t }
+
+        fun request(method: String, url: String, body: String? = null, contentType: String? = null): HttpResponse {
+            while (true) {
+                val r = httpRequest(method, url, t, body, contentType)
+                if (r.code == 401 && !authRefreshed) {
+                    authRefreshed = true
+                    t = fetchToken(account, "drive", clearOld = t)
+                    continue
+                }
+                return r
+            }
+        }
+
+        // 1) 설정된 폴더 ID 확인
+        val check = request(
+            "GET",
+            "https://www.googleapis.com/drive/v3/files/$YT_UP_FOLDER_ID?fields=id,name,mimeType,trashed"
+        )
+        if (check.code == 200) {
+            val j = JSONObject(check.body)
+            if (j.optString("mimeType", "") == FOLDER_MIME && !j.optBoolean("trashed", false)) {
+                driveFolderId = YT_UP_FOLDER_ID
+                return YT_UP_FOLDER_ID to t
+            }
+        } else if (check.code == 401 || check.code == 403) {
+            throw ErrorDetail.fromHttp(
+                "YT-up 폴더 확인 실패 (앱에서 로그아웃 후 다시 로그인해 Google Drive 권한을 허용하세요)",
+                check.code, check.body)
+        } else if (check.code != 404) {
+            throw ErrorDetail.fromHttp("YT-up 폴더 확인 실패", check.code, check.body)
+        }
+
+        // 2) 이름으로 검색
+        val q = URLEncoder.encode(
+            "name = '$YT_UP_FOLDER_NAME' and mimeType = '$FOLDER_MIME' and trashed = false",
+            "UTF-8"
+        ).replace("+", "%20")
+        val search = request(
+            "GET",
+            "https://www.googleapis.com/drive/v3/files?q=$q&fields=files(id,name)&pageSize=10&spaces=drive"
+        )
+        if (search.code == 200) {
+            val files = JSONObject(search.body).optJSONArray("files")
+            var foundId = ""
+            if (files != null) {
+                for (i in 0 until files.length()) {
+                    val f = files.optJSONObject(i) ?: continue
+                    val id = f.optString("id", "")
+                    if (id.isBlank()) continue
+                    if (foundId.isBlank() || f.optString("name", "") == YT_UP_FOLDER_NAME) foundId = id
+                    if (f.optString("name", "") == YT_UP_FOLDER_NAME) break
+                }
+            }
+            if (foundId.isNotBlank()) {
+                driveFolderId = foundId
+                onStatus("드라이브 $YT_UP_FOLDER_NAME 폴더 확인됨")
+                return foundId to t
+            }
+        } else if (search.code == 401 || search.code == 403) {
+            throw ErrorDetail.fromHttp(
+                "YT-up 폴더 검색 실패 (앱에서 로그아웃 후 다시 로그인해 Google Drive 권한을 허용하세요)",
+                search.code, search.body)
+        } else {
+            throw ErrorDetail.fromHttp("YT-up 폴더 검색 실패", search.code, search.body)
+        }
+
+        // 3) 폴더가 없으면 새로 만든다.
+        val createBody = JSONObject().apply {
+            put("name", YT_UP_FOLDER_NAME)
+            put("mimeType", FOLDER_MIME)
+        }.toString()
+        val create = request(
+            "POST",
+            "https://www.googleapis.com/drive/v3/files?fields=id",
+            createBody,
+            "application/json; charset=UTF-8"
+        )
+        if (create.code !in 200..299) {
+            throw ErrorDetail.fromHttp(
+                "YT-up 폴더 생성 실패 (앱에서 로그아웃 후 다시 로그인해 Google Drive 권한을 허용하세요)",
+                create.code, create.body)
+        }
+        val newId = JSONObject(create.body).optString("id", "")
+        if (newId.isBlank()) {
+            throw UploadException("YT-up 폴더 생성 실패 (응답에 폴더 ID 없음)", httpCode = create.code)
+        }
+        driveFolderId = newId
+        onStatus("드라이브에 $YT_UP_FOLDER_NAME 폴더를 새로 만들었습니다")
+        return newId to t
     }
 
     private fun readChunk(uri: Uri, offset: Long, length: Int): ByteArray {

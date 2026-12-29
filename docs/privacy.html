@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>개인정보처리방침 — DW Upload (yt-private-uploader)</title>
-<meta name="description" content="DW Upload (yt-private-uploader) 개인정보처리방침 — Google Sign-In, youtube.upload, drive.file, drive.readonly 권한 사용과 데이터 처리 안내.">
+<meta name="description" content="DW Upload (yt-private-uploader) 개인정보처리방침 — Google Sign-In, youtube.upload, drive, drive.readonly 권한 사용과 데이터 처리 안내.">
 <style>
   :root { --fg:#1f2937; --muted:#6b7280; --line:#e5e7eb; --accent:#dc2626; --bg:#f8fafc; --card:#ffffff; }
   * { box-sizing: border-box; }
@@ -46,7 +46,7 @@
     <ul>
       <li><strong>Google 계정 정보(Sign-In)</strong>: 앱은 Google Sign-In을 통해 사용자의 이메일 주소 등 기본 프로필 정보를 확인합니다. 로그인한 계정이 앱 소유자인지 확인하고 업로드 권한을 얻기 위해서만 사용합니다.</li>
       <li><strong>YouTube 업로드 데이터</strong>: 사용자가 선택한 동영상 파일과 제목·설명 등 업로드 메타데이터를 YouTube Data API v3로 전송하여 <strong>비공개(private)</strong> 동영상으로 올립니다. 공개 게시나 다른 사람에게 공유하는 기능은 없습니다.</li>
-      <li><strong>Google Drive 파일</strong>: 사용자가 선택한 파일(Android 앱) 또는 서버가 지정한 폴더의 동영상 파일(<code>.mkv</code>/<code>.mp4</code>)을 읽고 내려받아 YouTube로 옮기는 데에만 사용합니다. Drive 파일의 내용을 분석·판매·제3자 제공하지 않습니다.</li>
+      <li><strong>Google Drive 파일</strong>: 사용자가 선택한 파일을 Android 앱의 <code>YT-up</code> 폴더로 백업하거나, 서버가 지정한 폴더의 동영상 파일(<code>.mkv</code>/<code>.mp4</code>)을 읽고 내려받아 YouTube로 옮기는 데에만 사용합니다. Drive 파일의 내용을 분석·판매·제3자 제공하지 않습니다.</li>
       <li><strong>로컬 상태 기록</strong>: 중복 업로드 방지와 하루 업로드 한도(6개/24시간) 준수를 위해 업로드한 파일의 ID·이름·YouTube 영상 ID·업로드 시각을 사용자의 기기 또는 서버의 <code>state.json</code>에 저장합니다.</li>
     </ul>
   </section>
@@ -55,7 +55,7 @@
     <h2>2. 사용하는 Google OAuth 권한(스코프)</h2>
     <ul>
       <li><code>https://www.googleapis.com/auth/youtube.upload</code> — 동영상을 YouTube에 업로드하기 위해 사용합니다. 업로드는 항상 비공개(<code>privacyStatus: private</code>)로만 이뤄집니다.</li>
-      <li><code>https://www.googleapis.com/auth/drive.file</code> — 앱이 생성하거나 앱에서 선택한 Google Drive 파일에 접근하기 위해 사용합니다(Android 앱의 Drive 백업 기능).</li>
+      <li><code>https://www.googleapis.com/auth/drive</code> — Android 앱이 Google Drive의 <code>YT-up</code> 폴더를 확인하고 그 폴더로 동영상을 백업하기 위해 사용합니다(드라이브 백업 기능).</li>
       <li><code>https://www.googleapis.com/auth/drive.readonly</code> — 서버 자동 업로더가 지정된 Google Drive 폴더의 파일 목록을 읽고 동영상 파일을 내려받기 위해 읽기 전용으로 사용합니다.</li>
     </ul>
     <p>앱은 위 목적 외의 권한을 요청하지 않으며, Google API로 받은 정보를 다른 목적으로 사용하지 않습니다.</p>
@@ -108,7 +108,7 @@
     <p>DW Upload (<code>yt-private-uploader</code>) is a personal, non-commercial tool used solely by its operator. It uses Google Sign-In to obtain the user's basic account email, and the following Google OAuth scopes strictly for the stated purposes:</p>
     <ul>
       <li><code>youtube.upload</code> — upload user-selected videos to YouTube as <strong>private</strong> videos only.</li>
-      <li><code>drive.file</code> — access Google Drive files created or opened by the app (Android app backup feature).</li>
+      <li><code>drive</code> — check the <code>YT-up</code> folder on Google Drive and back up user-selected videos into it (Android app backup feature).</li>
       <li><code>drive.readonly</code> — read-only access for the server-side uploader to list and download video files from a folder chosen by the operator.</li>
     </ul>
     <p>The app does not sell, share, or transfer this data to any third party, uses no advertising or analytics, and does not use Google API data for any purpose other than providing these features. OAuth tokens are stored only on the user's own device or server (<code>token.json</code>, chmod 600), and upload records in <code>state.json</code>. Temporary downloaded files are deleted immediately after upload. Users can revoke access at any time at <a href="https://myaccount.google.com/permissions" rel="noopener">myaccount.google.com/permissions</a> and delete <code>token.json</code>/<code>state.json</code> from their device or server to remove all stored data. The app is not directed to children. Changes to this policy will be posted on this page with an updated effective date.</p>
