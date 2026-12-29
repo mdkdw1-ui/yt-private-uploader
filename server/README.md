@@ -1,0 +1,141 @@
+# yt-private-uploader 서버 자동 업로더 (oravm2)
+
+Google Drive 지정 폴더(또는 MyDrive 루트)의 **아직 올리지 않은** `.mkv` / `.mp4` 영상을 찾아
+YouTube Data API v3로 **비공개(private)** 업로드하는 헤드리스 서버용 스크립트입니다.
+
+## 동작 규칙 (엄격)
+
+- 한 배치에서 최대 **6개** (`MAX_PER_CYCLE = 6`) 업로드.
+- 6개를 완료하거나 YouTube가 `quotaExceeded` / `uploadLimitExceeded` 를 돌려주면
+  즉시 `cooldown_until = now + 24h`, `batch_count = 0` 을 저장하고 중단.
+- `now < cooldown_until` 이면 Drive/YouTube API를 **단 1회도 호출하지 않고**
+  남은 시간만 출력 후 `exit 0`. (1시간마다 도는 timer가 쿨다운 중에는 아무것도 하지 않음)
+- `invalid_grant` 등 토큰 취소/만료 오류 → `auth_required = True` 저장 후 즉시 중단.
+  재인증(`--auth`) 전까지 API 미호출.
+- `state.json` 은 임시파일 → `fsync` → `os.replace` 로 원자적 저장.
+- 업로드는 `privacyStatus: "private"`, `selfDeclaredMadeForKids: false`, 8MB resumable chunk.
+- Drive에서 받은 임시 파일은 `/tmp/yt_uploader` 에 1개씩 받고 업로드/오류 직후 `finally` 에서 삭제.
+
+## 파일
+
+| 파일 | 설명 |
+|---|---|
+| `uploader.py` | `--auth` / `--run` / `--status` CLI |
+| `requirements.txt` | google-api-python-client, google-auth-oauthlib, google-auth-httplib2, google-auth |
+| `yt-auto-uploader.service` | systemd oneshot 서비스 예시 |
+| `yt-auto-uploader.timer` | 1시간마다 실행하는 timer 예시 |
+| `test_uploader.py` | 단위 테스트 (google 패키지 없이 mock으로 실행 가능) |
+
+**비밀 파일 — 절대 커밋 금지** (`.gitignore` 에 이미 포함): `client_secret.json`, `token.json`, `state.json`, `*.log`, `.venv/`, `.env`
+
+## 설치 (oravm2)
+
+```bash
+# 1) 코드 배치 (예: /opt/yt-private-uploader)
+sudo mkdir -p /opt/yt-private-uploader
+sudo git clone https://github.com/mdkdw1-ui/yt-private-uploader.git /opt/yt-private-uploader
+sudo chown -R "$USER":"$USER" /opt/yt-private-uploader
+cd /opt/yt-private-uploader/server
+
+# 2) 파이썬 가상환경 + 패키지
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -r requirements.txt
+
+# 3) client_secret.json 배치
+#    Google Cloud Console > API 및 서비스 > 사용자 인증 정보
+#    > OAuth 클라이언트 ID 중 "데스크톱 클라이언트" JSON을 다운로드해
+#    /opt/yt-private-uploader/server/client_secret.json 으로 복사
+chmod 600 client_secret.json
+
+# 4) OAuth 1회 인증 (헤드리스 SSH)
+python3 uploader.py --auth
+#    → 출력되는 Google 주소를 PC/폰 브라우저에서 열어 mdkdw1@gmail.com 으로 동의
+#    → 브라우저가 http://localhost/?code=... 로 이동하면("연결을 거부했습니다" 여도 정상)
+#      주소창의 URL 전체를 복사해 SSH 프롬프트에 붙여넣고 Enter
+#    → token.json 이 저장됨 (chmod 600, auth_required 자동 해제)
+
+# 5) 상태 확인 (API 호출 없음) / 수동 1회 실행
+python3 uploader.py --status
+python3 uploader.py --run
+```
+
+### 선택: 환경변수
+
+`server/.env` 에 두면 systemd `EnvironmentFile` 로 읽습니다.
+
+| 변수 | 기본값 | 설명 |
+|---|---|---|
+| `DRIVE_FOLDER_ID` | (비우면 MyDrive 루트) | 업로드할 Drive 폴더 ID |
+| `YT_UPLOADER_STATE` | `server/state.json` | 상태 파일 경로 |
+| `YT_UPLOADER_TOKEN` | `server/token.json` | OAuth 토큰 경로 |
+| `YT_UPLOADER_CLIENT_SECRET` | `server/client_secret.json` | OAuth 클라이언트 JSON 경로 |
+| `YT_UPLOADER_TMP` | `/tmp/yt_uploader` | 임시 다운로드 디렉터리 |
+
+## systemd timer 등록 (system)
+
+```bash
+sudo cp /opt/yt-private-uploader/server/yt-auto-uploader.service /etc/systemd/system/
+sudo cp /opt/yt-private-uploader/server/yt-auto-uploader.timer /etc/systemd/system/
+# 서비스 파일의 User=ubuntu, WorkingDirectory, ExecStart 경로를 실제 환경에 맞게 수정
+sudo systemctl daemon-reload
+sudo systemctl enable --now yt-auto-uploader.timer
+systemctl list-timers | grep yt-auto-uploader
+sudo systemctl start yt-auto-uploader.service   # 즉시 1회 테스트
+journalctl -u yt-auto-uploader.service -n 50 --no-pager
+```
+
+### systemd user timer 로 돌리기 (sudo 없이)
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp uploader.py yt-auto-uploader.service yt-auto-uploader.timer ~/.config/systemd/user/ 2>/dev/null || true
+# 위 system unit 에서 User= 줄을 지우고, WorkingDirectory/ExecStart 를 venv 경로로 수정
+#   WorkingDirectory=/opt/yt-private-uploader/server
+#   ExecStart=/opt/yt-private-uploader/server/.venv/bin/python uploader.py --run
+systemctl --user daemon-reload
+systemctl --user enable --now yt-auto-uploader.timer
+loginctl enable-linger "$USER"     # 로그아웃 후에도 timer 유지
+journalctl --user -u yt-auto-uploader.service -n 50 --no-pager
+```
+
+## state.json 설명
+
+```json
+{
+  "uploaded": [
+    {"id": "드라이브 파일 ID", "name": "150215 LA01.mkv", "youtube_id": "유튜브 영상 ID", "uploaded_at": "2026-12-29T18:00:00+09:00"}
+  ],
+  "cooldown_until": 1767063600.0,
+  "batch_count": 0,
+  "auth_required": false,
+  "last_error": ""
+}
+```
+
+| 필드 | 의미 |
+|---|---|
+| `uploaded` | 이미 업로드한 Drive 파일 기록(중복 업로드 방지). 여기서 항목을 지우면 다음 실행에 다시 업로드 대상이 됨 |
+| `cooldown_until` | epoch 초. 이 시각 전에는 Drive/YouTube API를 호출하지 않음 |
+| `batch_count` | 현재 쿨다운 없는 배치에서 업로드한 개수(0~5). 6이 되면 즉시 24시간 쿨다운 |
+| `auth_required` | true면 `--auth` 로 재인증하기 전까지 API 미호출 |
+| `last_error` | 마지막 오류 요약 (`--status` 로 확인) |
+
+## 문제 해결
+
+- **`[인증 필요] invalid_grant`** — 토큰 취소/만료. `--auth` 재실행 후 `--status` 로 `auth_required: false` 확인.
+- **`[쿨다운] ... quotaExceeded / uploadLimitExceeded`** — 하루 업로드 한도 소진. 24시간 뒤 자동 재개(timer가 알아서 확인).
+- **`token.json이 없습니다`** — `--auth` 를 먼저 실행.
+- **업로드할 영상이 없음** — `DRIVE_FOLDER_ID` 폴더에 `.mkv`/`.mp4` 가 있는지, `state.json`의 `uploaded` 에 이미 들어갔는지 확인.
+- **다시 올리고 싶은 파일** — `state.json`의 `uploaded` 에서 해당 항목을 지우고 `--run`.
+
+## 테스트
+
+```bash
+cd server
+python3 -m unittest -v test_uploader.py
+```
+
+google 패키지 없이도 mock으로 다음을 검증합니다: 6개 완료 → 24시간 쿨다운, 쿨다운 중 API 호출 0회,
+`quotaExceeded`/`uploadLimitExceeded` → 24시간 쿨다운, `invalid_grant` → `auth_required` 즉시 중단,
+`auth_required` 상태에서 API 0회, 이미 업로드한 파일 건너뛰기, 임시 파일 삭제, 원자적 state 저장.

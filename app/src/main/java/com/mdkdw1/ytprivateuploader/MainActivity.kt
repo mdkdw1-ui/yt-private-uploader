@@ -169,7 +169,7 @@ class MainActivity : AppCompatActivity() {
         })
 
         root.addView(Button(this).apply {
-            text = "업데이트 확인 (현재 1.03)"
+            text = "업데이트 확인 (현재 1.04)"
             setOnClickListener {
                 Updater.check(this@MainActivity, true) { msg -> statusText.text = msg }
             }

@@ -5,3 +5,13 @@ build/
 .gradle/
 local.properties
 sweep-evidence.txt
+
+# server secrets & runtime files (절대 커밋 금지)
+server/client_secret.json
+server/token.json
+server/state.json
+server/*.log
+server/.venv/
+server/__pycache__/
+server/.env
+server/*.env

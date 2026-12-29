@@ -1,0 +1,18 @@
+[Unit]
+Description=yt-private-uploader — Drive → YouTube private auto upload
+Documentation=https://github.com/mdkdw1-ui/yt-private-uploader
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# oravm2 계정/경로에 맞게 수정하세요.
+User=ubuntu
+WorkingDirectory=/opt/yt-private-uploader/server
+# DRIVE_FOLDER_ID 같은 환경변수가 있으면 .env 에 둡니다(선택).
+EnvironmentFile=-/opt/yt-private-uploader/server/.env
+ExecStart=/usr/bin/python3 /opt/yt-private-uploader/server/uploader.py --run
+# 쿨다운 중에는 uploader.py 가 Drive/YouTube API를 1회도 호출하지 않고 즉시 exit 0 합니다.
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=6h

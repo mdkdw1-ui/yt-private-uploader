@@ -11,3 +11,9 @@
 1. Google Cloud Console에서 프로젝트 생성, YouTube Data API v3 사용 설정
 2. OAuth 동의 화면 구성, 테스트 사용자에 본인 계정 추가
 3. OAuth 클라이언트 ID(Android) 생성: 패키지 이름 com.mdkdw1.ytprivateuploader, SHA-1 지문 등록
+
+## 관련 링크
+
+- 앱 소개 페이지(GitHub Pages): https://mdkdw1-ui.github.io/yt-private-uploader/
+- 개인정보처리방침: https://mdkdw1-ui.github.io/yt-private-uploader/privacy.html
+- 서버 자동 업로더(oravm2, Drive → YouTube 비공개, 6개/24시간 쿨다운): [`server/README.md`](server/README.md)

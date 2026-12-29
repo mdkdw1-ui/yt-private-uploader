@@ -1,0 +1,12 @@
+[Unit]
+Description=Run yt-private-uploader every hour (no Google API calls during 24h cooldown)
+
+[Timer]
+# 1시간마다 실행. 쿨다운(24시간) 중이면 uploader.py 가 API를 호출하지 않고 바로 끝납니다.
+OnCalendar=*-*-* *:00:00
+Persistent=true
+RandomizedDelaySec=90
+Unit=yt-auto-uploader.service
+
+[Install]
+WantedBy=timers.target
