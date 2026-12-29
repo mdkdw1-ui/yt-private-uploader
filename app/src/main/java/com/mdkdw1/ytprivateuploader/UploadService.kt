@@ -27,6 +27,7 @@ class UploadService : Service() {
         const val EXTRA_URI = "uri"
         const val EXTRA_TITLE = "title"
         const val SCOPE = "https://www.googleapis.com/auth/youtube.upload"
+        const val DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file"
         private const val CHANNEL = "upload"
         private const val NOTIF_ID = 1
         private const val CHUNK = 8 * 1024 * 1024
@@ -38,7 +39,7 @@ class UploadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createChannel()
-        startForegroundCompat(notification("업로드 준비 중", "유튜브 비공개 업로더", 0, true))
+        startForegroundCompat(notification("업로드 준비 중", "유튜브·드라이브 업로더", 0, true))
         if (running) {
             saveStatus("이미 업로드가 진행 중입니다. 끝나면 다시 시도하세요.")
             return START_NOT_STICKY
@@ -58,7 +59,7 @@ class UploadService : Service() {
                     QueueStore.save(this, items)
                     saveStatus(QueueStore.summary(items))
                     try {
-                        upload(Uri.parse(item.uri), item.title) { pct ->
+                        upload(Uri.parse(item.uri), item.title, item.target) { pct ->
                             val overall = ((index * 100 + pct) / items.size)
                             notify(notification(
                                 "전체 $overall% · ${index + 1}/${items.size}개 · 이 영상 $pct%",
@@ -102,11 +103,11 @@ class UploadService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun upload(uri: Uri, title: String, onProgress: (Int) -> Unit) {
+    private fun upload(uri: Uri, title: String, target: String, onProgress: (Int) -> Unit) {
         val account = GoogleSignIn.getLastSignedInAccount(this)?.account
             ?: throw UploadException("로그인 실패 (로그인된 계정 없음 · 앱에서 다시 로그인하세요)")
         val token = try {
-            GoogleAuthUtil.getToken(this, account, "oauth2:$SCOPE")
+            GoogleAuthUtil.getToken(this, account, "oauth2:" + if (target == "drive") DRIVE_SCOPE else SCOPE)
         } catch (e: UserRecoverableAuthException) {
             throw e
         } catch (e: GoogleAuthException) {
@@ -123,19 +124,25 @@ class UploadService : Service() {
         val mime = contentResolver.getType(uri) ?: "video/*"
 
         // 1) resumable 세션 시작
-        val metadata = JSONObject().apply {
-            put("snippet", JSONObject().apply {
-                put("title", title)
-                put("description", "")
-                put("categoryId", "22")
-            })
-            put("status", JSONObject().apply {
-                put("privacyStatus", "private")
-                put("selfDeclaredMadeForKids", false)
-            })
-        }.toString()
+        val metadata = if (target == "drive") {
+            val ext = queryName(uri).substringAfterLast('.', "")
+            val name = if (title.contains('.') || ext.isBlank()) title else "$title.$ext"
+            JSONObject().apply { put("name", name) }.toString()
+        } else {
+            JSONObject().apply {
+                put("snippet", JSONObject().apply {
+                    put("title", title)
+                    put("description", "")
+                    put("categoryId", "22")
+                })
+                put("status", JSONObject().apply {
+                    put("privacyStatus", "private")
+                    put("selfDeclaredMadeForKids", false)
+                })
+            }.toString()
+        }
 
-        val sessionUrl = startSession(token, metadata, size, mime)
+        val sessionUrl = startSession(token, metadata, size, mime, target)
 
         // 2) 청크 업로드 (308이면 Range 보고 이어서)
         var offset = 0L
@@ -160,10 +167,13 @@ class UploadService : Service() {
         }
     }
 
-    private fun startSession(token: String, metadata: String, size: Long, mime: String): String {
+    private fun startSession(token: String, metadata: String, size: Long, mime: String, target: String): String {
         val url = URL(
-            "https://www.googleapis.com/upload/youtube/v3/videos" +
-                "?uploadType=resumable&part=snippet,status"
+            if (target == "drive")
+                "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable"
+            else
+                "https://www.googleapis.com/upload/youtube/v3/videos" +
+                    "?uploadType=resumable&part=snippet,status"
         )
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -215,6 +225,14 @@ class UploadService : Service() {
         }
     }
 
+    private fun queryName(uri: Uri): String {
+        contentResolver.query(uri, null, null, null, null)?.use { c ->
+            val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && c.moveToFirst()) return c.getString(idx) ?: "file"
+        }
+        return "file"
+    }
+
     private fun querySize(uri: Uri): Long {
         contentResolver.query(uri, null, null, null, null)?.use { c ->
             val idx = c.getColumnIndex(OpenableColumns.SIZE)
@@ -259,7 +277,7 @@ class UploadService : Service() {
         saveStatus(message)
         val n = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_upload_done)
-            .setContentTitle("유튜브 비공개 업로더")
+            .setContentTitle("유튜브·드라이브 업로더")
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
             .setAutoCancel(true)

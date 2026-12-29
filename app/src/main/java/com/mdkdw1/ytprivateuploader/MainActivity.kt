@@ -14,6 +14,8 @@ import android.view.Gravity
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -34,6 +36,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fileText: TextView
     private lateinit var statusText: TextView
     private lateinit var titleInput: EditText
+    private var selectedTarget = "youtube"
 
     private val signInLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -69,7 +72,7 @@ class MainActivity : AppCompatActivity() {
                     contentResolver.takePersistableUriPermission(
                         uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 } catch (_: Exception) { }
-                QueueItem(uri.toString(), queryName(uri).substringBeforeLast('.'))
+                QueueItem(uri.toString(), queryName(uri).substringBeforeLast('.'), target = selectedTarget)
             }.toMutableList()
             QueueStore.save(this, queue)
             renderQueue()
@@ -90,15 +93,16 @@ class MainActivity : AppCompatActivity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "유튜브 비공개 업로더"
+            text = "유튜브·드라이브 업로더"
             textSize = 24f
             gravity = Gravity.CENTER
         })
         root.addView(TextView(this).apply {
-            text = "동영상을 유튜브에 비공개(private)로만 백그라운드 업로드합니다.\n\n" +
-                "⚠️ 처음 한 번은 Google Cloud Console에서 OAuth 클라이언트(Android)를 만들어 " +
+            text = "동영상을 유튜브 비공개(private) 또는 구글 드라이브로 백그라운드 업로드합니다.\n\n" +
+                "⚠️ 처음 한 번은 Google Cloud Console에서 OAuth 클라이언트(Android)에 " +
                 "이 앱의 SHA-1 지문과 패키지 이름 com.mdkdw1.ytprivateuploader 를 등록하고, " +
-                "YouTube Data API v3를 사용 설정해야 로그인이 동작합니다."
+                "YouTube Data API v3와 Google Drive API를 모두 사용 설정해야 합니다. " +
+                "드라이브 업로드가 실패하면 Drive API 활성화 여부부터 확인하세요."
             textSize = 14f
             setPadding(0, pad, 0, pad)
         })
@@ -118,15 +122,30 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        root.addView(TextView(this).apply {
+            text = "업로드 대상"
+            textSize = 16f
+            setPadding(0, pad, 0, 0)
+        })
+        val targetGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        val ytRadio = RadioButton(this).apply { text = "유튜브 비공개"; isChecked = true }
+        val driveRadio = RadioButton(this).apply { text = "구글 드라이브" }
+        targetGroup.addView(ytRadio); targetGroup.addView(driveRadio)
+        targetGroup.setOnCheckedChangeListener { _, checkedId ->
+            selectedTarget = if (checkedId == driveRadio.id) "drive" else "youtube"
+            toast(if (selectedTarget == "drive") "새로 고르는 파일은 드라이브로 올라갑니다" else "새로 고르는 파일은 유튜브 비공개로 올라갑니다")
+        }
+        root.addView(targetGroup)
+
         fileText = TextView(this).apply {
-            text = "동영상을 최대 ${QueueStore.MAX}개까지 고르면 순서대로 비공개 업로드합니다"
+            text = "파일을 최대 ${QueueStore.MAX}개까지 고르면 선택한 대상으로 순서대로 업로드합니다"
             textSize = 16f
             setPadding(0, pad, 0, 0)
         }
         root.addView(fileText)
         root.addView(Button(this).apply {
-            text = "동영상 선택 (최대 ${QueueStore.MAX}개)"
-            setOnClickListener { pickVideo.launch(arrayOf("video/*")) }
+            text = "파일 선택 (최대 ${QueueStore.MAX}개)"
+            setOnClickListener { pickVideo.launch(arrayOf("*/*")) }
         })
         queueContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(queueContainer)
@@ -134,7 +153,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(titleInput)
 
         root.addView(Button(this).apply {
-            text = "큐 순서대로 비공개 백그라운드 업로드 시작"
+            text = "큐 순서대로 백그라운드 업로드 시작"
             setOnClickListener { startUpload() }
         })
         root.addView(Button(this).apply {
@@ -150,7 +169,7 @@ class MainActivity : AppCompatActivity() {
         })
 
         root.addView(Button(this).apply {
-            text = "업데이트 확인 (현재 1.02)"
+            text = "업데이트 확인 (현재 1.03)"
             setOnClickListener {
                 Updater.check(this@MainActivity, true) { msg -> statusText.text = msg }
             }
@@ -193,7 +212,7 @@ class MainActivity : AppCompatActivity() {
     private fun signInOptions(): GoogleSignInOptions =
         GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
             .requestEmail()
-            .requestScopes(Scope(UploadService.SCOPE))
+            .requestScopes(Scope(UploadService.SCOPE), Scope(UploadService.DRIVE_SCOPE))
             .build()
 
     private fun signIn() {
@@ -226,7 +245,7 @@ class MainActivity : AppCompatActivity() {
         }
         queue.forEachIndexed { i, item ->
             queueContainer.addView(TextView(this).apply {
-                text = "${i + 1}. [${item.status}]"
+                text = "${i + 1}. [${item.status}] [${if (item.target == "drive") "드라이브" else "유튜브 비공개"}]"
                 textSize = 15f
             })
             val input = EditText(this).apply {
