@@ -17,6 +17,7 @@ import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -34,7 +35,6 @@ import com.google.android.gms.common.api.Scope
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.progressindicator.LinearProgressIndicator
-import com.google.android.material.textfield.TextInputEditText
 
 class MainActivity : AppCompatActivity() {
 
@@ -336,7 +336,7 @@ class MainActivity : AppCompatActivity() {
     private fun syncTitles() {
         for (i in 0 until queueContainer.childCount) {
             val v = queueContainer.getChildAt(i)
-            val et = v.findViewById<TextInputEditText?>(R.id.etTitle) ?: continue
+            val et = v.findViewById<EditText?>(R.id.etTitle) ?: continue
             if (i < queue.size) {
                 val t = et.text?.toString()?.trim().orEmpty()
                 if (t.isNotBlank()) queue[i].title = t
@@ -402,7 +402,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun bindItem(view: View, index: Int, item: QueueItem) {
         val tvIndex = view.findViewById<TextView>(R.id.tvIndex)
-        val etTitle = view.findViewById<TextInputEditText>(R.id.etTitle)
+        val etTitle = view.findViewById<EditText>(R.id.etTitle)
         val tvStatusChip = view.findViewById<TextView>(R.id.tvStatusChip)
         val tvTargetChip = view.findViewById<TextView>(R.id.tvTargetChip)
         val tvPercent = view.findViewById<TextView>(R.id.tvPercent)
