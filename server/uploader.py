@@ -129,6 +129,30 @@ def uploaded_ids(state: dict) -> set:
     return ids
 
 
+def _parse_size(value):
+    """Drive size(문자열/정수)를 0 이상의 int로. 없거나 해석 불가면 None."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        size = int(value)
+    except (TypeError, ValueError):
+        return None
+    return size if size >= 0 else None
+
+
+def uploaded_name_sizes(state: dict) -> set:
+    """state[\"uploaded\"] 에서 (name, size) 쌍 집합. name·size 가 없는 예전 기록은 건너뛴다."""
+    pairs = set()
+    for item in state.get("uploaded", []):
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        size = _parse_size(item.get("size"))
+        if isinstance(name, str) and name and size is not None:
+            pairs.add((name, size))
+    return pairs
+
+
 # --------------------------------------------------------------------------
 # 표시용 도우미
 # --------------------------------------------------------------------------
@@ -386,6 +410,7 @@ def run_cycle(
         return _handle_error(state_path, state, exc, now, cooldown_seconds)
 
     done_ids = uploaded_ids(state)
+    done_name_sizes = uploaded_name_sizes(state)
     pending = [f for f in files if f.get("id") and f["id"] not in done_ids]
 
     if not pending:
@@ -408,6 +433,10 @@ def run_cycle(
 
         file_id = f["id"]
         name = f.get("name") or file_id
+        listed_size = _parse_size(f.get("size"))
+        if listed_size is not None and (name, listed_size) in done_name_sizes:
+            print(f"[건너뜀] {name} ({listed_size}B) — 이미 업로드된 동일 이름·크기 파일")
+            continue
         dest = tmp_dir / _safe_tmp_name(name, file_id)
         print(f"[업로드] {name} ({file_id})")
         try:
@@ -419,14 +448,17 @@ def run_cycle(
         except Exception as exc:
             return _handle_error(state_path, state, exc, float(now_fn()), cooldown_seconds)
         else:
+            record_size = listed_size if listed_size is not None else size
             state["uploaded"].append(
                 {
                     "id": file_id,
                     "name": name,
+                    "size": record_size,
                     "youtube_id": video_id,
                     "uploaded_at": _iso_time(now_fn()),
                 }
             )
+            done_name_sizes.add((name, record_size))
             state["batch_count"] = int(state.get("batch_count") or 0) + 1
             state["last_error"] = ""
             save_state(state_path, state)

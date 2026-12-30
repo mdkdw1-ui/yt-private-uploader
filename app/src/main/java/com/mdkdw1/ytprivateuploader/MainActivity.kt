@@ -99,8 +99,9 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(TextView(this).apply {
             text = "동영상을 유튜브 비공개(private) 또는 구글 드라이브로 백그라운드 업로드합니다.\n" +
-                "구글 드라이브로 올리는 파일은 드라이브의 YT-up 폴더(MyDrive > YT-up)로 업로드됩니다.\n\n" +
-                "⚠️ 1.05로 업데이트한 뒤 드라이브 업로드를 처음 한 번 할 때는 Google Drive 권한(drive) " +
+                "구글 드라이브로 올리는 파일은 드라이브의 YT-up 폴더(MyDrive > YT-up)로 업로드됩니다.\n" +
+                "드라이브에 같은 이름·크기의 파일이 이미 있으면 업로드를 건너뜁니다.\n\n" +
+                "⚠️ 1.06으로 업데이트한 뒤 드라이브 업로드를 처음 한 번 할 때는 Google Drive 권한(drive) " +
                 "승인이 필요할 수 있습니다. 드라이브 업로드가 권한 오류로 실패하면 로그아웃 → 다시 로그인하세요.\n\n" +
                 "⚠️ 처음 한 번은 Google Cloud Console에서 OAuth 클라이언트(Android)에 " +
                 "이 앱의 SHA-1 지문과 패키지 이름 com.mdkdw1.ytprivateuploader 를 등록하고, " +
@@ -172,7 +173,7 @@ class MainActivity : AppCompatActivity() {
         })
 
         root.addView(Button(this).apply {
-            text = "업데이트 확인 (현재 1.05)"
+            text = "업데이트 확인 (현재 1.06)"
             setOnClickListener {
                 Updater.check(this@MainActivity, true) { msg -> statusText.text = msg }
             }
@@ -268,8 +269,14 @@ class MainActivity : AppCompatActivity() {
                     }
                 })
             }
+            if (item.status == "건너뜀") {
+                queueContainer.addView(TextView(this).apply {
+                    text = "드라이브에 같은 이름·크기 파일이 이미 있어 건너뛰었습니다"
+                    textSize = 14f
+                })
+            }
         }
-        val done = queue.count { it.status == "완료" }
+        val done = queue.count { it.status == "완료" || it.status == "건너뜀" }
         queueContainer.addView(TextView(this).apply {
             text = "전체 진행률: $done/${queue.size} 완료"
             textSize = 15f

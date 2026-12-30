@@ -7,7 +7,7 @@ import org.json.JSONObject
 data class QueueItem(
     val uri: String,
     var title: String,
-    var status: String = "대기", // 대기/업로드 중/완료/실패
+    var status: String = "대기", // 대기/업로드 중/완료/건너뜀/실패
     var error: String = "",
     var target: String = "youtube" // youtube/drive
 )
@@ -43,7 +43,7 @@ object QueueStore {
 
     fun summary(items: List<QueueItem>): String {
         if (items.isEmpty()) return "선택된 동영상 없음"
-        val done = items.count { it.status == "완료" }
+        val done = items.count { it.status == "완료" || it.status == "건너뜀" }
         return items.mapIndexed { i, it ->
             "${i + 1}. [${it.status}] [${if (it.target == "drive") "드라이브" else "유튜브"}] ${it.title}" +
                 if (it.error.isNotBlank()) "\n   실패 사유: ${it.error}" else ""

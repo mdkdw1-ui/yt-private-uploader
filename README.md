@@ -5,6 +5,7 @@
 - 패키지: com.mdkdw1.ytprivateuploader
 - Google Sign-In + YouTube Data API v3 (youtube.upload 스코프) + Google Drive (drive 스코프)
 - 구글 드라이브 업로드는 MyDrive의 `YT-up` 폴더(`1wNjPdoiwU-VB2s0puwylnMNttgYJkoAI`)로 저장(폴더가 없으면 이름으로 찾고, 없으면 새로 만듦)
+- 드라이브에 **같은 이름·크기**의 파일이 이미 있으면 업로드를 건너뛰고 `건너뜀` 상태로 표시
 - 포그라운드 서비스 + resumable upload
 
 ## 최초 설정 (필수)

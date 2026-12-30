@@ -33,11 +33,11 @@ class FakeApiError(Exception):
         self.resp = types.SimpleNamespace(status=status)
 
 
-def drive_file(i, name=None, mtime=None):
+def drive_file(i, name=None, mtime=None, size="123456"):
     return {
         "id": f"id{i:02d}",
         "name": name or f"video{i:02d}.mkv",
-        "size": "123456",
+        "size": size,
         "mimeType": "video/x-matroska",
         "modifiedTime": mtime or f"2026-12-01T00:00:{i:02d}.000Z",
     }
@@ -271,6 +271,107 @@ class UploaderTestCase(unittest.TestCase):
         st = self._load()
         self.assertEqual([u["id"] for u in st["uploaded"]], ["id00", "id01", "id02"])
         self.assertEqual(self.api_calls["upload"], 2)
+
+    def test_new_id_same_name_and_size_is_skipped(self):
+        # 다른 파일 ID지만 이미 업로드한 기록과 이름·크기가 같으면 다운로드도 업로드도 하지 않는다.
+        self._save({
+            "uploaded": [{
+                "id": "old-id",
+                "name": "video01.mkv",
+                "size": 123456,
+                "youtube_id": "yt-old",
+                "uploaded_at": "2026-12-29T18:00:00+09:00",
+            }],
+            "cooldown_until": 0.0,
+            "batch_count": 2,
+            "auth_required": False,
+            "last_error": "",
+        })
+        rc = self._run([drive_file(1, name="video01.mkv", size="123456")], now=NOW)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.api_calls["download"], 0)
+        self.assertEqual(self.api_calls["upload"], 0)
+        st = self._load()
+        self.assertEqual(len(st["uploaded"]), 1)
+        self.assertEqual(st["batch_count"], 2)
+        self.assertEqual(st["cooldown_until"], 0.0)
+        self.assertIn("[건너뜀] video01.mkv (123456B) — 이미 업로드된 동일 이름·크기 파일", self.last_out)
+
+    def test_two_duplicates_in_same_cycle_only_first_uploads(self):
+        files = [
+            drive_file(1, name="same.mkv", size="999"),
+            drive_file(2, name="same.mkv", size="999"),
+        ]
+        rc = self._run(files, now=NOW)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.api_calls["download"], 1)
+        self.assertEqual(self.api_calls["upload"], 1)
+        st = self._load()
+        self.assertEqual([u["id"] for u in st["uploaded"]], ["id01"])
+        self.assertEqual(st["uploaded"][0]["name"], "same.mkv")
+        self.assertEqual(st["uploaded"][0]["size"], 999)
+        self.assertEqual(st["batch_count"], 1)
+        self.assertIn("[건너뜀] same.mkv (999B)", self.last_out)
+
+    def test_same_name_different_size_is_uploaded(self):
+        self._save({
+            "uploaded": [{
+                "id": "old-id",
+                "name": "video01.mkv",
+                "size": 111,
+                "youtube_id": "yt-old",
+            }],
+            "cooldown_until": 0.0,
+            "batch_count": 0,
+            "auth_required": False,
+            "last_error": "",
+        })
+        rc = self._run([drive_file(1, name="video01.mkv", size="222")], now=NOW)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.api_calls["download"], 1)
+        self.assertEqual(self.api_calls["upload"], 1)
+        st = self._load()
+        self.assertEqual([u["id"] for u in st["uploaded"]], ["old-id", "id01"])
+        self.assertNotIn("[건너뜀]", self.last_out)
+
+    def test_legacy_uploaded_record_without_size_does_not_crash(self):
+        self._save({
+            "uploaded": [
+                {"id": "id00", "name": "video00.mkv", "youtube_id": "yt-0"},
+                {"id": "legacy", "name": "video01.mkv"},
+                {"id": "noname", "size": 123456},
+                {"id": "badsize", "name": "video02.mkv", "size": "abc"},
+            ],
+            "cooldown_until": 0.0,
+            "batch_count": 0,
+            "auth_required": False,
+            "last_error": "",
+        })
+        pairs = uploader.uploaded_name_sizes(self._load())
+        self.assertEqual(pairs, set())
+        rc = self._run([drive_file(0), drive_file(1)], now=NOW)
+        self.assertEqual(rc, 0)
+        # id00 은 ID 로 건너뛰고, id01 은 예전 기록에 size 가 없으니 정상 업로드된다.
+        self.assertEqual(self.api_calls["upload"], 1)
+        st = self._load()
+        self.assertEqual(st["uploaded"][-1]["id"], "id01")
+        self.assertEqual(st["uploaded"][-1]["size"], 123456)
+        self.assertEqual(st["batch_count"], 1)
+
+    def test_uploaded_name_sizes_parses_valid_records_only(self):
+        state = {
+            "uploaded": [
+                "string-entry",
+                {"id": "a", "name": "a.mkv", "size": "100"},
+                {"id": "b", "name": "b.mkv", "size": 200},
+                {"id": "c", "name": "", "size": 300},
+                {"id": "d", "name": "d.mkv", "size": -1},
+                {"id": "e", "name": "e.mkv", "size": None},
+                {"id": "f", "name": "f.mkv", "size": True},
+                None,
+            ]
+        }
+        self.assertEqual(uploader.uploaded_name_sizes(state), {("a.mkv", 100), ("b.mkv", 200)})
 
     def test_expired_cooldown_allows_run_and_clears_it(self):
         self._save({

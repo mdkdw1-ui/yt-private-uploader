@@ -14,6 +14,7 @@ YouTube Data API v3로 **비공개(private)** 업로드하는 헤드리스 서�
   재인증(`--auth`) 전까지 API 미호출.
 - `state.json` 은 임시파일 → `fsync` → `os.replace` 로 원자적 저장.
 - 업로드는 `privacyStatus: "private"`, `selfDeclaredMadeForKids: false`, 8MB resumable chunk.
+- **중복 건너뛰기**: 이미 업로드한 파일 ID는 물론, `state.json`의 `uploaded` 기록과 **이름·크기가 같은** 새 파일(다른 파일 ID)도 다운로드·업로드 없이 건너뜁니다. 같은 실행 안에서 같은 이름·크기의 파일이 둘 이상 보여도 첫 번째만 업로드합니다. (`[건너뜀] <name> (<size>B) — 이미 업로드된 동일 이름·크기 파일` 로그)
 - Drive에서 받은 임시 파일은 `/tmp/yt_uploader` 에 1개씩 받고 업로드/오류 직후 `finally` 에서 삭제.
 
 ## 파일
@@ -104,7 +105,7 @@ journalctl --user -u yt-auto-uploader.service -n 50 --no-pager
 ```json
 {
   "uploaded": [
-    {"id": "드라이브 파일 ID", "name": "150215 LA01.mkv", "youtube_id": "유튜브 영상 ID", "uploaded_at": "2026-12-29T18:00:00+09:00"}
+    {"id": "드라이브 파일 ID", "name": "150215 LA01.mkv", "size": 1234567890, "youtube_id": "유튜브 영상 ID", "uploaded_at": "2026-12-29T18:00:00+09:00"}
   ],
   "cooldown_until": 1767063600.0,
   "batch_count": 0,
@@ -115,7 +116,7 @@ journalctl --user -u yt-auto-uploader.service -n 50 --no-pager
 
 | 필드 | 의미 |
 |---|---|
-| `uploaded` | 이미 업로드한 Drive 파일 기록(중복 업로드 방지). 여기서 항목을 지우면 다음 실행에 다시 업로드 대상이 됨 |
+| `uploaded` | 이미 업로드한 Drive 파일 기록(중복 업로드 방지). 항목을 지우면 다음 실행에 다시 업로드 대상이 됨. `size`가 없는 예전 기록은 ID로만 건너뜀 |
 | `cooldown_until` | epoch 초. 이 시각 전에는 Drive/YouTube API를 호출하지 않음 |
 | `batch_count` | 현재 쿨다운 없는 배치에서 업로드한 개수(0~5). 6이 되면 즉시 24시간 쿨다운 |
 | `auth_required` | true면 `--auth` 로 재인증하기 전까지 API 미호출 |

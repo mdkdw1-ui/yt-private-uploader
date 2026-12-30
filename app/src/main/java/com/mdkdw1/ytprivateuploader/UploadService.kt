@@ -74,7 +74,7 @@ class UploadService : Service() {
                     QueueStore.save(this, items)
                     saveStatus(QueueStore.summary(items))
                     try {
-                        upload(Uri.parse(item.uri), item.title, item.target, { msg ->
+                        val uploaded = upload(Uri.parse(item.uri), item.title, item.target, { msg ->
                             notify(notification(msg, item.title, 0, true))
                             saveStatus(QueueStore.summary(items) + "\n" + msg + " · " + item.title)
                         }) { pct ->
@@ -85,7 +85,7 @@ class UploadService : Service() {
                             saveStatus(QueueStore.summary(items) +
                                 "\n업로드 중 $pct% · ${item.title}")
                         }
-                        item.status = "완료"
+                        item.status = if (uploaded) "완료" else "건너뜀"
                         item.error = ""
                     } catch (e: UploadException) {
                         item.status = "실패"
@@ -112,8 +112,12 @@ class UploadService : Service() {
                     }
                     QueueStore.save(this, items)
                 }
-                finish("큐 업로드 종료\n" + QueueStore.summary(items) +
-                    if (items.any { it.status == "실패" }) "\n실패 항목은 앱에서 재시도할 수 있습니다." else "")
+                finish("큐 업로드 종료\n" + QueueStore.summary(items) + when {
+                    items.any { it.status == "실패" } -> "\n실패 항목은 앱에서 재시도할 수 있습니다."
+                    items.any { it.status == "건너뜀" } ->
+                        "\n건너뛴 항목은 드라이브에 같은 이름·크기 파일이 이미 있는 경우입니다."
+                    else -> ""
+                })
             } finally {
                 running = false
             }
@@ -166,25 +170,41 @@ class UploadService : Service() {
         Thread.sleep(delaySec * 1000)
     }
 
+    /**
+     * 동영상을 업로드한다. 드라이브 대상은 같은 이름·크기 파일이 이미 있으면 올리지 않고 false를 돌려준다.
+     * 업로드했거나 이미 끝까지 보냈으면 true.
+     */
     private fun upload(
         uri: Uri, title: String, target: String,
         onStatus: (String) -> Unit, onProgress: (Int) -> Unit
-    ) {
+    ): Boolean {
         val account = GoogleSignIn.getLastSignedInAccount(this)?.account
             ?: throw UploadException("로그인 실패 (로그인된 계정 없음 · 앱에서 다시 로그인하세요)")
         var token = fetchToken(account, target)
         val size = querySize(uri)
         val mime = contentResolver.getType(uri) ?: "video/*"
+        val driveName: String? = if (target == "drive") {
+            val ext = queryName(uri).substringAfterLast('.', "")
+            if (title.contains('.') || ext.isBlank()) title else "$title.$ext"
+        } else null
         val driveParentId: String? = if (target == "drive") {
             val (folderId, refreshedToken) = resolveDriveFolder(account, token, onStatus)
             token = refreshedToken
             folderId
         } else null
+        if (target == "drive" && driveParentId != null && driveName != null) {
+            val (duplicate, refreshedToken) =
+                driveHasDuplicate(account, token, driveParentId, driveName, size)
+            token = refreshedToken
+            if (duplicate) {
+                onStatus("건너뜀 (드라이브에 같은 이름·크기 파일 있음)")
+                onProgress(100)
+                return false
+            }
+        }
         val metadata = if (target == "drive") {
-            val ext = queryName(uri).substringAfterLast('.', "")
-            val name = if (title.contains('.') || ext.isBlank()) title else "$title.$ext"
             JSONObject().apply {
-                put("name", name)
+                put("name", driveName)
                 put("parents", JSONArray().put(driveParentId))
             }.toString()
         } else {
@@ -221,7 +241,7 @@ class UploadService : Service() {
                 val length = minOf(CHUNK.toLong(), size - offset).toInt()
                 val buffer = readChunk(uri, offset, length)
                 when (val r = putChunk(sessionUrl, buffer, buffer.size, offset, size)) {
-                    is ChunkResult.Done -> return
+                    is ChunkResult.Done -> return true
                     is ChunkResult.Next -> {
                         if (r.offset > offset) failures = 0
                         offset = r.offset
@@ -247,7 +267,7 @@ class UploadService : Service() {
                         var resolved = false
                         while (!resolved) {
                             when (val q = querySession(sessionUrl, size)) {
-                                is ChunkResult.Done -> return
+                                is ChunkResult.Done -> return true
                                 is ChunkResult.Next -> {
                                     offset = q.offset
                                     onProgress(if (size > 0) (offset * 100 / size).toInt() else 100)
@@ -276,7 +296,7 @@ class UploadService : Service() {
                     }
                 }
             }
-            if (offset >= size) return
+            if (offset >= size) return true
             sessionRestarts++
             if (sessionRestarts > MAX_SESSION_RESTARTS) {
                 throw UploadException("업로드 실패 (세션 만료 반복 · 새 세션 재시작 ${MAX_SESSION_RESTARTS}회 초과)")
@@ -411,6 +431,50 @@ class UploadService : Service() {
         driveFolderId = newId
         onStatus("드라이브에 $YT_UP_FOLDER_NAME 폴더를 새로 만들었습니다")
         return newId to t
+    }
+
+    /** Drive 검색 쿼리 문자열용 이스케이프(역슬래시·작은따옴표). */
+    private fun escapeDriveQuery(value: String): String =
+        value.replace("\\", "\\\\").replace("'", "\\'")
+
+    /**
+     * 드라이브 대상 폴더(YT-up)에 같은 이름·크기의 휴지통 아닌 파일이 이미 있는지 확인한다.
+     * size > 0 일 때만 크기를 비교하며, 401 이면 토큰을 갱신해 1회 다시 시도한다.
+     * 반환값: (중복 여부, 갱신된 토큰).
+     */
+    private fun driveHasDuplicate(
+        account: Account, token: String, folderId: String, name: String, size: Long
+    ): Pair<Boolean, String> {
+        if (size <= 0) return false to token
+        var t = token
+        var authRefreshed = false
+        val q = URLEncoder.encode(
+            "'${escapeDriveQuery(folderId)}' in parents and name = '${escapeDriveQuery(name)}' and trashed = false",
+            "UTF-8"
+        ).replace("+", "%20")
+        val url = "https://www.googleapis.com/drive/v3/files?q=$q" +
+            "&fields=files(id,name,size)&pageSize=100" +
+            "&supportsAllDrives=true&includeItemsFromAllDrives=true"
+        while (true) {
+            val r = httpRequest("GET", url, t)
+            if (r.code == 401 && !authRefreshed) {
+                authRefreshed = true
+                t = fetchToken(account, "drive", clearOld = t)
+                continue
+            }
+            if (r.code != 200) {
+                throw ErrorDetail.fromHttp("드라이브 중복 확인 실패", r.code, r.body)
+            }
+            val files = JSONObject(r.body).optJSONArray("files")
+            if (files != null) {
+                for (i in 0 until files.length()) {
+                    val f = files.optJSONObject(i) ?: continue
+                    val existingSize = f.optString("size", "").toLongOrNull() ?: continue
+                    if (existingSize == size) return true to t
+                }
+            }
+            return false to t
+        }
     }
 
     private fun readChunk(uri: Uri, offset: Long, length: Int): ByteArray {
