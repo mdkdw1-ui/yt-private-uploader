@@ -5,9 +5,12 @@ YouTube Data API v3로 **비공개(private)** 업로드하는 헤드리스 서�
 
 ## 동작 규칙 (엄격)
 
-- 한 배치에서 최대 **6개** (`MAX_PER_CYCLE = 6`) 업로드.
-- 6개를 완료하거나 YouTube가 `quotaExceeded` / `uploadLimitExceeded` 를 돌려주면
+- **인공적인 개수 제한 없음** (`MAX_PER_CYCLE = 0`). 대기 중인 영상이 있는 한 계속 업로드하며,
+  YouTube가 실제로 `uploadLimitExceeded` / `quotaExceeded` / `dailyLimitExceeded` 를 돌려줄 때까지 시도합니다.
+  (예전처럼 6개에서 끊고 싶으면 환경변수 `MAX_PER_CYCLE=6` 처럼 양의 정수를 주면 그 개수에서 멈춥니다.)
+- YouTube가 `quotaExceeded` / `uploadLimitExceeded` / `dailyLimitExceeded` 를 돌려주면
   즉시 `cooldown_until = now + 24h`, `batch_count = 0` 을 저장하고 중단.
+  (양수 `MAX_PER_CYCLE` 상한에 도달해 멈추는 경우에도 동일하게 24시간 쿨다운)
 - `now < cooldown_until` 이면 Drive/YouTube API를 **단 1회도 호출하지 않고**
   남은 시간만 출력 후 `exit 0`. (1시간마다 도는 timer가 쿨다운 중에는 아무것도 하지 않음)
 - `invalid_grant` 등 토큰 취소/만료 오류 → `auth_required = True` 저장 후 즉시 중단.
@@ -72,6 +75,7 @@ python3 uploader.py --run
 | `YT_UPLOADER_TOKEN` | `server/token.json` | OAuth 토큰 경로 |
 | `YT_UPLOADER_CLIENT_SECRET` | `server/client_secret.json` | OAuth 클라이언트 JSON 경로 |
 | `YT_UPLOADER_TMP` | `/tmp/yt_uploader` | 임시 다운로드 디렉터리 |
+| `MAX_PER_CYCLE` | `0` (제한 없음) | 양의 정수면 한 배치에서 그 개수까지만 업로드하고 24시간 쿨다운. `0` 이하·미설정이면 제한 없이 YouTube 한도 오류까지 시도 |
 
 ## systemd timer 등록 (system)
 
@@ -118,7 +122,7 @@ journalctl --user -u yt-auto-uploader.service -n 50 --no-pager
 |---|---|
 | `uploaded` | 이미 업로드한 Drive 파일 기록(중복 업로드 방지). 항목을 지우면 다음 실행에 다시 업로드 대상이 됨. `size`가 없는 예전 기록은 ID로만 건너뜀 |
 | `cooldown_until` | epoch 초. 이 시각 전에는 Drive/YouTube API를 호출하지 않음 |
-| `batch_count` | 현재 쿨다운 없는 배치에서 업로드한 개수(0~5). 6이 되면 즉시 24시간 쿨다운 |
+| `batch_count` | 현재 쿨다운 없는 배치에서 업로드한 개수. 기본(제한 없음)에서는 상한 없이 누적되며 YouTube 한도 오류 시 0으로 초기화. `MAX_PER_CYCLE` 양수 상한에 도달하면 즉시 24시간 쿨다운 |
 | `auth_required` | true면 `--auth` 로 재인증하기 전까지 API 미호출 |
 | `last_error` | 마지막 오류 요약 (`--status` 로 확인) |
 
@@ -129,6 +133,7 @@ journalctl --user -u yt-auto-uploader.service -n 50 --no-pager
 - **`token.json이 없습니다`** — `--auth` 를 먼저 실행.
 - **업로드할 영상이 없음** — `DRIVE_FOLDER_ID` 폴더에 `.mkv`/`.mp4` 가 있는지, `state.json`의 `uploaded` 에 이미 들어갔는지 확인.
 - **다시 올리고 싶은 파일** — `state.json`의 `uploaded` 에서 해당 항목을 지우고 `--run`.
+- **`--status` 읽는 법** — 제한 없음일 때는 `batch_count : 4 (제한 없음)`, `MAX_PER_CYCLE` 양수 상한일 때는 `batch_count : 4 / 6`.
 
 ## 테스트
 
@@ -137,6 +142,7 @@ cd server
 python3 -m unittest -v test_uploader.py
 ```
 
-google 패키지 없이도 mock으로 다음을 검증합니다: 6개 완료 → 24시간 쿨다운, 쿨다운 중 API 호출 0회,
-`quotaExceeded`/`uploadLimitExceeded` → 24시간 쿨다운, `invalid_grant` → `auth_required` 즉시 중단,
-`auth_required` 상태에서 API 0회, 이미 업로드한 파일 건너뛰기, 임시 파일 삭제, 원자적 state 저장.
+google 패키지 없이도 mock으로 다음을 검증합니다: 기본 제한 없음에서 8개 연속 업로드(6개에서 멈추지 않음),
+7번째에서 `uploadLimitExceeded` → 즉시 24시간 쿨다운·`batch_count = 0`, `quotaExceeded`/`dailyLimitExceeded`·Drive 목록/다운로드 중 한도 오류 → 24시간 쿨다운,
+쿨다운 중 API 호출 0회, 양수 `max_per_cycle`/환경변수 `MAX_PER_CYCLE` 상한 동작, `--status` 제한 없음/상한 표시,
+`invalid_grant` → `auth_required` 즉시 중단, `auth_required` 상태에서 API 0회, 이미 업로드한 파일·같은 이름·크기 건너뛰기, 임시 파일 삭제, 원자적 state 저장.

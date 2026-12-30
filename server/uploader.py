@@ -6,9 +6,12 @@ oravm2 같은 헤드리스 Linux 서버에서 systemd timer(1시간마다)로 �
 
 규칙
 ----
-* 한 배치에서 최대 MAX_PER_CYCLE(=6)개까지만 업로드한다.
-* 6개를 완료하거나 YouTube가 quotaExceeded / uploadLimitExceeded 를 돌려주면
+* 인공적인 개수 제한은 두지 않는다 (MAX_PER_CYCLE=0). 남은 영상이 있는 한 계속
+  업로드하며, YouTube가 실제로 uploadLimitExceeded / quotaExceeded / dailyLimitExceeded
+  를 돌려줄 때까지 시도한다. 환경변수 ``MAX_PER_CYCLE`` 에 양의 정수를 넣으면 그 개수에서 멈춘다.
+* YouTube가 quotaExceeded / uploadLimitExceeded 를 돌려주면
   즉시 ``cooldown_until = now + 24h``, ``batch_count = 0`` 을 원자적으로 저장하고 중단한다.
+  (양수 MAX_PER_CYCLE 상한에 도달해 멈추는 경우에도 같다.)
 * ``now < cooldown_until`` 이면 Drive/YouTube API를 **단 1회도 호출하지 않고**
   남은 시간만 출력한 뒤 exit 0 으로 끝낸다. (반복 찌르기 금지)
 * 토큰이 취소·만료(invalid_grant)되면 ``auth_required = True`` 를 저장하고 즉시 중단한다.
@@ -36,7 +39,7 @@ DEFAULT_TOKEN_PATH = BASE_DIR / "token.json"
 DEFAULT_CLIENT_SECRET_PATH = BASE_DIR / "client_secret.json"
 DEFAULT_TMP_DIR = Path("/tmp/yt_uploader")
 
-MAX_PER_CYCLE = 6
+MAX_PER_CYCLE = 0  # 0 이하 = 인공 제한 없음(YouTube 실제 한도까지 시도). 환경변수 MAX_PER_CYCLE 양수로 상한 지정
 COOLDOWN_SECONDS = 24 * 60 * 60
 CHUNK_SIZE = 8 * 1024 * 1024  # 8MB resumable chunk
 VIDEO_EXTENSIONS = (".mkv", ".mp4")
@@ -175,6 +178,43 @@ def fmt_remaining(seconds) -> str:
     if m:
         return f"{m}분 {s}초"
     return f"{s}초"
+
+
+def resolve_max_per_cycle(value=None) -> int:
+    """max_per_cycle 해석. 0 이하면 인공 제한 없음(YouTube 한도까지 시도).
+
+    value 가 None 이면 환경변수 MAX_PER_CYCLE → 모듈 기본값 MAX_PER_CYCLE 순으로 읽는다.
+    """
+    if value is None:
+        raw = os.environ.get("MAX_PER_CYCLE")
+        if raw is not None and str(raw).strip() != "":
+            try:
+                return int(str(raw).strip())
+            except ValueError:
+                print(
+                    f"[경고] 환경변수 MAX_PER_CYCLE={raw!r} 을(를) 정수로 읽지 못해 "
+                    f"기본값({MAX_PER_CYCLE})을 사용합니다.",
+                    file=sys.stderr,
+                )
+        return int(MAX_PER_CYCLE)
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        print(
+            f"[경고] max_per_cycle={value!r} 을(를) 정수로 읽지 못해 "
+            f"기본값({MAX_PER_CYCLE})을 사용합니다.",
+            file=sys.stderr,
+        )
+        return int(MAX_PER_CYCLE)
+
+
+def batch_progress_label(count, max_per_cycle) -> str:
+    """완료 로그용 진행 표시. 제한 없음이면 '이번 배치 5개 (한도까지)'."""
+    count = int(count)
+    max_per_cycle = int(max_per_cycle)
+    if max_per_cycle <= 0:
+        return f"이번 배치 {count}개 (한도까지)"
+    return f"이번 배치 {count}/{max_per_cycle}"
 
 
 # --------------------------------------------------------------------------
@@ -363,11 +403,18 @@ def run_cycle(
     tmp_dir=DEFAULT_TMP_DIR,
     now_fn=time.time,
     build_services_fn=None,
-    max_per_cycle=MAX_PER_CYCLE,
+    max_per_cycle=None,
     cooldown_seconds=COOLDOWN_SECONDS,
 ) -> int:
-    """1회 스캔·업로드 사이클. 반환값이 프로세스 exit code."""
+    """1회 스캔·업로드 사이클. 반환값이 프로세스 exit code.
+
+    max_per_cycle 이 None 이면 환경변수 MAX_PER_CYCLE → 기본값(0=제한 없음)을 사용한다.
+    0 이하이면 인공 상한 없이 남은 영상을 모두 시도하고, YouTube가 한도 오류를
+    돌려주는 순간 24시간 쿨다운을 걸고 중단한다.
+    """
     build_services_fn = build_services_fn or build_services
+    max_per_cycle = resolve_max_per_cycle(max_per_cycle)
+    unlimited = max_per_cycle <= 0
     state = load_state(state_path)
     now = float(now_fn())
 
@@ -390,7 +437,7 @@ def run_cycle(
         save_state(state_path, state)
 
     batch_count = int(state.get("batch_count") or 0)
-    if batch_count >= max_per_cycle:
+    if not unlimited and batch_count >= max_per_cycle:
         state["cooldown_until"] = now + cooldown_seconds
         state["batch_count"] = 0
         save_state(state_path, state)
@@ -424,7 +471,7 @@ def run_cycle(
     uploaded_now = 0
 
     for f in pending:
-        if int(state.get("batch_count") or 0) >= max_per_cycle:
+        if not unlimited and int(state.get("batch_count") or 0) >= max_per_cycle:
             state["cooldown_until"] = float(now_fn()) + cooldown_seconds
             state["batch_count"] = 0
             save_state(state_path, state)
@@ -465,10 +512,10 @@ def run_cycle(
             uploaded_now += 1
             print(
                 f"    완료: {name} → YouTube {video_id} (비공개) "
-                f"[이번 배치 {state['batch_count']}/{max_per_cycle}]",
+                f"[{batch_progress_label(state['batch_count'], max_per_cycle)}]",
                 flush=True,
             )
-            if state["batch_count"] >= max_per_cycle:
+            if not unlimited and state["batch_count"] >= max_per_cycle:
                 state["cooldown_until"] = float(now_fn()) + cooldown_seconds
                 state["batch_count"] = 0
                 save_state(state_path, state)
@@ -587,8 +634,9 @@ def cmd_auth(
     return 0
 
 
-def cmd_status(state_path=DEFAULT_STATE_PATH, now_fn=time.time) -> int:
+def cmd_status(state_path=DEFAULT_STATE_PATH, now_fn=time.time, max_per_cycle=None) -> int:
     """현재 상태 출력 — API 호출 없음."""
+    max_per_cycle = resolve_max_per_cycle(max_per_cycle)
     state = load_state(state_path)
     now = float(now_fn())
     cooldown_until = float(state.get("cooldown_until") or 0)
@@ -604,7 +652,13 @@ def cmd_status(state_path=DEFAULT_STATE_PATH, now_fn=time.time) -> int:
         print("쿨다운          : 없음 (단, auth_required=True 라 API 미호출)")
     else:
         print("쿨다운          : 없음 — 다음 --run 에서 업로드 가능")
-    print(f"batch_count     : {int(state.get('batch_count') or 0)} / {MAX_PER_CYCLE}")
+    batch_count = int(state.get("batch_count") or 0)
+    if max_per_cycle <= 0:
+        print(f"batch_count     : {batch_count} (제한 없음)")
+        print("max_per_cycle   : 제한 없음 (한도까지 시도)")
+    else:
+        print(f"batch_count     : {batch_count} / {max_per_cycle}")
+        print(f"max_per_cycle   : {max_per_cycle}개 (도달 시 24시간 쿨다운)")
     print(f"uploaded        : {len(uploaded)}건")
     print(f"auth_required   : {bool(state.get('auth_required'))}")
     if state.get("auth_required"):

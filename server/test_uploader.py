@@ -52,8 +52,13 @@ class UploaderTestCase(unittest.TestCase):
         self.tmp_dir = self.tmp / "work"
         self.api_calls = {}
         self.last_out = ""
+        # 테스트 환경의 MAX_PER_CYCLE 환경변수가 끼어들지 않게 비운다.
+        self._env = mock.patch.dict(os.environ, {}, clear=False)
+        self._env.start()
+        os.environ.pop("MAX_PER_CYCLE", None)
 
     def tearDown(self):
+        self._env.stop()
         self._tmp.cleanup()
 
     # -- helpers -----------------------------------------------------------
@@ -72,6 +77,7 @@ class UploaderTestCase(unittest.TestCase):
         build_fn=None,
         now=NOW,
         folder=None,
+        max_per_cycle=None,
     ):
         self.api_calls = {"build": 0, "list": 0, "download": 0, "upload": 0}
 
@@ -116,25 +122,31 @@ class UploaderTestCase(unittest.TestCase):
                 folder_id=folder,
                 tmp_dir=self.tmp_dir,
                 now_fn=lambda: now,
+                max_per_cycle=max_per_cycle,
             )
         self.last_out = out.getvalue()
         return rc
 
     # -- tests -------------------------------------------------------------
-    def test_six_uploads_then_24h_cooldown(self):
-        files = [drive_file(i) for i in range(8)]  # 8개 중 6개만
+    def test_default_unlimited_uploads_eight_without_stopping_at_six(self):
+        # 기본값(MAX_PER_CYCLE=0)은 인공 제한 없음 — 6개에서 멈추지 않고 8개를 모두 올린다.
+        files = [drive_file(i) for i in range(8)]
         rc = self._run(files, now=NOW)
         self.assertEqual(rc, 0)
         st = self._load()
-        self.assertEqual(len(st["uploaded"]), 6)
-        self.assertEqual(self.api_calls["upload"], 6)
-        self.assertEqual(self.api_calls["download"], 6)
-        self.assertEqual(st["cooldown_until"], NOW + DAY)
-        self.assertEqual(st["batch_count"], 0)
+        self.assertEqual(len(st["uploaded"]), 8)
+        self.assertEqual(self.api_calls["upload"], 8)
+        self.assertEqual(self.api_calls["download"], 8)
+        self.assertEqual(st["cooldown_until"], 0.0)  # 한도 오류 없이 남은 파일을 다 올렸으므로 쿨다운 없음
+        self.assertEqual(st["batch_count"], 8)
         self.assertEqual(st["last_error"], "")
-        self.assertEqual([u["id"] for u in st["uploaded"]], [f"id{i:02d}" for i in range(6)])
+        self.assertEqual([u["id"] for u in st["uploaded"]], [f"id{i:02d}" for i in range(8)])
         self.assertEqual(st["uploaded"][0]["youtube_id"][:3], "yt-")
-        self.assertIn("쿨다운", self.last_out)
+        self.assertNotIn("[쿨다운]", self.last_out)
+        self.assertIn("[이번 배치 1개 (한도까지)]", self.last_out)
+        self.assertIn("[이번 배치 8개 (한도까지)]", self.last_out)
+        self.assertNotIn("/0]", self.last_out)
+        self.assertIn("이번 실행에서 8개 업로드", self.last_out)
         # 임시 파일은 전부 삭제됨
         self.assertEqual(list(self.tmp_dir.glob("*")), [])
 
@@ -240,23 +252,222 @@ class UploaderTestCase(unittest.TestCase):
         self.assertEqual(self.api_calls, {"build": 0, "list": 0, "download": 0, "upload": 0})
         self.assertIn("--auth", self.last_out)
 
-    def test_batch_count_persists_across_runs_until_six(self):
-        # 1회차: 4개만 존재 → batch_count 4, 쿨다운 없음
-        rc1 = self._run([drive_file(i) for i in range(4)], now=NOW)
+    def test_positive_max_per_cycle_cap_still_works_when_passed(self):
+        # 양수 max_per_cycle 을 명시하면 예전처럼 그 개수에서 멈추고 24시간 쿨다운.
+        files = [drive_file(i) for i in range(8)]  # 8개 중 6개만
+        rc = self._run(files, now=NOW, max_per_cycle=6)
+        self.assertEqual(rc, 0)
+        st = self._load()
+        self.assertEqual(len(st["uploaded"]), 6)
+        self.assertEqual(self.api_calls["upload"], 6)
+        self.assertEqual(self.api_calls["download"], 6)
+        self.assertEqual(st["cooldown_until"], NOW + DAY)
+        self.assertEqual(st["batch_count"], 0)
+        self.assertEqual(st["last_error"], "")
+        self.assertEqual([u["id"] for u in st["uploaded"]], [f"id{i:02d}" for i in range(6)])
+        self.assertEqual(st["uploaded"][0]["youtube_id"][:3], "yt-")
+        self.assertIn("[이번 배치 6/6]", self.last_out)
+        self.assertIn("[쿨다운] 6개 업로드 완료", self.last_out)
+        # 임시 파일은 전부 삭제됨
+        self.assertEqual(list(self.tmp_dir.glob("*")), [])
+
+        # 쿨다운 중 재실행 → API 0회
+        rc2 = self._run(files, now=NOW + 10, max_per_cycle=6)
+        self.assertEqual(rc2, 0)
+        self.assertEqual(self.api_calls, {"build": 0, "list": 0, "download": 0, "upload": 0})
+
+    def test_positive_small_cap_two_uploads_then_cooldown(self):
+        files = [drive_file(i) for i in range(5)]
+        rc = self._run(files, now=NOW, max_per_cycle=2)
+        self.assertEqual(rc, 0)
+        st = self._load()
+        self.assertEqual(len(st["uploaded"]), 2)
+        self.assertEqual(self.api_calls["upload"], 2)
+        self.assertEqual(st["cooldown_until"], NOW + DAY)
+        self.assertEqual(st["batch_count"], 0)
+        self.assertIn("[이번 배치 2/2]", self.last_out)
+        self.assertIn("[쿨다운] 2개 업로드 완료", self.last_out)
+
+    def test_env_var_max_per_cycle_positive_enables_cap(self):
+        # 환경변수 MAX_PER_CYCLE=3 이면 기본 동작이 다시 3개 상한이 된다.
+        os.environ["MAX_PER_CYCLE"] = "3"
+        files = [drive_file(i) for i in range(6)]
+        rc = self._run(files, now=NOW)  # max_per_cycle 미지정 → 환경변수 사용
+        self.assertEqual(rc, 0)
+        st = self._load()
+        self.assertEqual(len(st["uploaded"]), 3)
+        self.assertEqual(self.api_calls["upload"], 3)
+        self.assertEqual(st["cooldown_until"], NOW + DAY)
+        self.assertEqual(st["batch_count"], 0)
+        self.assertIn("[이번 배치 3/3]", self.last_out)
+        self.assertIn("[쿨다운] 3개 업로드 완료", self.last_out)
+
+    def test_env_var_max_per_cycle_zero_or_negative_is_unlimited(self):
+        for raw in ("0", "-1", "-5"):
+            os.environ["MAX_PER_CYCLE"] = raw
+            self.assertEqual(uploader.resolve_max_per_cycle(), int(raw))
+            self.assertLessEqual(uploader.resolve_max_per_cycle(), 0)
+
+    def test_resolve_max_per_cycle_defaults_and_bad_env(self):
+        self.assertEqual(uploader.MAX_PER_CYCLE, 0)
+        self.assertEqual(uploader.resolve_max_per_cycle(), 0)
+        self.assertEqual(uploader.resolve_max_per_cycle(4), 4)
+        os.environ["MAX_PER_CYCLE"] = "abc"
+        with mock.patch("sys.stderr", new=io.StringIO()):
+            self.assertEqual(uploader.resolve_max_per_cycle(), 0)  # 해석 불가 → 기본값
+        os.environ["MAX_PER_CYCLE"] = "  "
+        self.assertEqual(uploader.resolve_max_per_cycle(), 0)
+
+    def test_batch_progress_label(self):
+        self.assertEqual(uploader.batch_progress_label(5, 0), "이번 배치 5개 (한도까지)")
+        self.assertEqual(uploader.batch_progress_label(5, -1), "이번 배치 5개 (한도까지)")
+        self.assertEqual(uploader.batch_progress_label(5, 6), "이번 배치 5/6")
+
+    def test_unlimited_stops_on_seventh_file_upload_limit_and_sets_24h_cooldown(self):
+        # 1~6번째는 성공, 7번째에서 YouTube uploadLimitExceeded → 즉시 24시간 쿨다운, 8번째는 시도 안 함.
+        calls = {"n": 0}
+
+        def upload_fn(*_a):
+            calls["n"] += 1
+            if calls["n"] == 7:
+                raise FakeApiError(
+                    "HttpError 400",
+                    content=json.dumps({"error": {"errors": [{"reason": "uploadLimitExceeded"}]}}),
+                    status=400,
+                )
+            return f"yt-{calls['n']}"
+
+        files = [drive_file(i) for i in range(10)]
+        rc = self._run(files, upload_fn=upload_fn, now=NOW)
+        self.assertEqual(rc, 0)
+        st = self._load()
+        self.assertEqual(len(st["uploaded"]), 6)
+        self.assertEqual([u["id"] for u in st["uploaded"]], [f"id{i:02d}" for i in range(6)])
+        self.assertEqual(self.api_calls["upload"], 7)  # 7번째 시도에서 멈춤, 8~10번째 미시도
+        self.assertEqual(self.api_calls["download"], 7)
+        self.assertEqual(st["cooldown_until"], NOW + DAY)
+        self.assertEqual(st["batch_count"], 0)
+        self.assertIn("uploadLimitExceeded", st["last_error"])
+        self.assertFalse(st["auth_required"])
+        self.assertIn("[이번 배치 6개 (한도까지)]", self.last_out)
+        self.assertIn("[쿨다운]", self.last_out)
+        self.assertEqual(list(self.tmp_dir.glob("*")), [])
+
+        # 쿨다운 중 다시 실행 → API 0회
+        rc2 = self._run(files, upload_fn=upload_fn, now=NOW + 3599)
+        self.assertEqual(rc2, 0)
+        self.assertEqual(self.api_calls, {"build": 0, "list": 0, "download": 0, "upload": 0})
+        self.assertIn("남은 시간", self.last_out)
+
+    def test_unlimited_quota_exceeded_on_third_file_daily_limit_variant(self):
+        calls = {"n": 0}
+
+        def upload_fn(*_a):
+            calls["n"] += 1
+            if calls["n"] == 3:
+                raise FakeApiError(
+                    "HttpError 403",
+                    content=json.dumps({"error": {"errors": [{"reason": "dailyLimitExceeded"}]}}),
+                    status=403,
+                )
+            return f"yt-{calls['n']}"
+
+        rc = self._run([drive_file(i) for i in range(6)], upload_fn=upload_fn, now=NOW, max_per_cycle=0)
+        self.assertEqual(rc, 0)
+        st = self._load()
+        self.assertEqual(len(st["uploaded"]), 2)
+        self.assertEqual(self.api_calls["upload"], 3)
+        self.assertEqual(st["cooldown_until"], NOW + DAY)
+        self.assertEqual(st["batch_count"], 0)
+        self.assertIn("dailyLimitExceeded", st["last_error"])
+        self.assertEqual(list(self.tmp_dir.glob("*")), [])
+
+    def test_upload_limit_on_first_file_of_unlimited_cycle_sets_cooldown(self):
+        def upload_fn(*_a):
+            raise FakeApiError(
+                "HttpError 400",
+                content=json.dumps({"error": {"errors": [{"reason": "uploadLimitExceeded"}]}}),
+                status=400,
+            )
+
+        rc = self._run([drive_file(i) for i in range(4)], upload_fn=upload_fn, now=NOW)
+        self.assertEqual(rc, 0)
+        st = self._load()
+        self.assertEqual(st["uploaded"], [])
+        self.assertEqual(self.api_calls["upload"], 1)
+        self.assertEqual(st["cooldown_until"], NOW + DAY)
+        self.assertEqual(st["batch_count"], 0)
+        self.assertEqual(list(self.tmp_dir.glob("*")), [])
+
+    def test_quota_error_during_drive_list_sets_24h_cooldown(self):
+        exc = FakeApiError(
+            "HttpError 403",
+            content=json.dumps({"error": {"errors": [{"reason": "quotaExceeded"}]}}),
+            status=403,
+        )
+        rc = self._run([drive_file(0)], list_exc=exc, now=NOW)
+        self.assertEqual(rc, 0)
+        st = self._load()
+        self.assertEqual(st["cooldown_until"], NOW + DAY)
+        self.assertEqual(st["batch_count"], 0)
+        self.assertIn("quotaExceeded", st["last_error"])
+        self.assertEqual(self.api_calls["upload"], 0)
+        self.assertEqual(self.api_calls["download"], 0)
+
+    def test_quota_error_during_download_sets_24h_cooldown(self):
+        def download_fn(drive, fid, dest):
+            Path(dest).write_bytes(b"partial")
+            raise FakeApiError(
+                "HttpError 403",
+                content=json.dumps({"error": {"errors": [{"reason": "quotaExceeded"}]}}),
+                status=403,
+            )
+
+        rc = self._run([drive_file(0), drive_file(1)], download_fn=download_fn, now=NOW)
+        self.assertEqual(rc, 0)
+        st = self._load()
+        self.assertEqual(st["cooldown_until"], NOW + DAY)
+        self.assertEqual(st["batch_count"], 0)
+        self.assertIn("quotaExceeded", st["last_error"])
+        self.assertEqual(self.api_calls["upload"], 0)
+        self.assertEqual(list(self.tmp_dir.glob("*")), [])
+
+    def test_batch_count_persists_across_runs_until_cap_with_explicit_max(self):
+        # 상한 6을 명시했을 때: 1회차 4개 → batch_count 4, 2회차 2개 추가 → 6개에서 쿨다운.
+        rc1 = self._run([drive_file(i) for i in range(4)], now=NOW, max_per_cycle=6)
         self.assertEqual(rc1, 0)
         st = self._load()
         self.assertEqual(st["batch_count"], 4)
         self.assertEqual(st["cooldown_until"], 0.0)
         self.assertEqual(len(st["uploaded"]), 4)
 
-        # 2회차(1시간 뒤): 새 2개 추가 → 딱 6개 완료 → 쿨다운 진입
-        rc2 = self._run([drive_file(i) for i in range(6)], now=NOW + 3600)
+        rc2 = self._run([drive_file(i) for i in range(6)], now=NOW + 3600, max_per_cycle=6)
         self.assertEqual(rc2, 0)
         self.assertEqual(self.api_calls["upload"], 2)  # 이미 올린 4개는 건너뜀
         st = self._load()
         self.assertEqual(len(st["uploaded"]), 6)
         self.assertEqual(st["batch_count"], 0)
         self.assertEqual(st["cooldown_until"], NOW + 3600 + DAY)
+
+    def test_batch_count_persists_in_unlimited_mode_without_cooldown(self):
+        # 제한 없음에서는 batch_count 가 6을 넘어도 쿨다운을 걸지 않는다.
+        self._save({
+            "uploaded": [],
+            "cooldown_until": 0.0,
+            "batch_count": 6,
+            "auth_required": False,
+            "last_error": "",
+        })
+        rc = self._run([drive_file(i) for i in range(9)], now=NOW)
+        self.assertEqual(rc, 0)
+        st = self._load()
+        self.assertEqual(len(st["uploaded"]), 9)
+        self.assertEqual(self.api_calls["upload"], 9)
+        self.assertEqual(st["batch_count"], 15)
+        self.assertEqual(st["cooldown_until"], 0.0)
+        self.assertIn("[이번 배치 7개 (한도까지)]", self.last_out)
+        self.assertIn("[이번 배치 15개 (한도까지)]", self.last_out)
+        self.assertNotIn("[쿨다운]", self.last_out)
 
     def test_skips_already_uploaded_files(self):
         self._save({
@@ -540,10 +751,47 @@ class UploaderTestCase(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("cooldown_until", text)
         self.assertIn("남은 시간 1시간 1분 1초", text)
-        self.assertIn("3 / 6", text)
+        self.assertIn("batch_count     : 3 (제한 없음)", text)
+        self.assertIn("max_per_cycle   : 제한 없음 (한도까지 시도)", text)
+        self.assertNotIn("3 / 0", text)
         self.assertIn("2건", text)
         self.assertIn("auth_required", text)
         self.assertIn("False", text)
+
+    def test_cmd_status_capped_when_env_or_argument_sets_positive_cap(self):
+        self._save({
+            "uploaded": [],
+            "cooldown_until": 0.0,
+            "batch_count": 2,
+            "auth_required": False,
+            "last_error": "",
+        })
+        # 환경변수 MAX_PER_CYCLE=6 → 상한 표시
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"MAX_PER_CYCLE": "6"}), redirect_stdout(out):
+            rc = uploader.cmd_status(self.state_path, now_fn=lambda: NOW)
+        text = out.getvalue()
+        self.assertEqual(rc, 0)
+        self.assertIn("batch_count     : 2 / 6", text)
+        self.assertIn("max_per_cycle   : 6개", text)
+        self.assertNotIn("제한 없음", text)
+
+        # 인자로 직접 양수 상한을 주는 경우
+        os.environ.pop("MAX_PER_CYCLE", None)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = uploader.cmd_status(self.state_path, now_fn=lambda: NOW, max_per_cycle=6)
+        text = out.getvalue()
+        self.assertEqual(rc, 0)
+        self.assertIn("batch_count     : 2 / 6", text)
+
+        # 0 이하 → 제한 없음
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = uploader.cmd_status(self.state_path, now_fn=lambda: NOW, max_per_cycle=0)
+        text = out.getvalue()
+        self.assertEqual(rc, 0)
+        self.assertIn("batch_count     : 2 (제한 없음)", text)
 
     def test_cmd_auth_relaxes_oauthlib_scope_check(self):
         # include_granted_scopes 로 기존 스코프가 함께 돌아와도 토큰 교환이 실패하지 않도록
