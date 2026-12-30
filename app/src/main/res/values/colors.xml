@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="white">#FFFFFF</color>
+    <color name="black">#000000</color>
+
+    <!-- 브랜드 (YouTube 레드 계열 + 크리에이터 바이올렛) -->
+    <color name="brand_primary">#E11D48</color>
+    <color name="brand_on_primary">#FFFFFF</color>
+    <color name="brand_primary_container">#FFE4EA</color>
+    <color name="brand_on_primary_container">#5B0A1E</color>
+
+    <!-- Drive 계열 그린 -->
+    <color name="brand_secondary">#0F8A5F</color>
+    <color name="brand_on_secondary">#FFFFFF</color>
+    <color name="brand_secondary_container">#D8F5E6</color>
+    <color name="brand_on_secondary_container">#063B27</color>
+
+    <color name="app_background">#F4F6FA</color>
+    <color name="app_on_background">#11141C</color>
+    <color name="card_surface">#FFFFFF</color>
+    <color name="card_surface_variant">#EEF1F7</color>
+    <color name="outline_color">#DCE0EA</color>
+    <color name="text_primary">#11141C</color>
+    <color name="text_secondary">#5D6679</color>
+
+    <!-- 상태 칩 -->
+    <color name="chip_neutral_bg">#E8EBF2</color>
+    <color name="chip_neutral_fg">#3C4557</color>
+    <color name="status_success">#12864A</color>
+    <color name="status_success_bg">#DCF5E6</color>
+    <color name="status_warning">#B45309</color>
+    <color name="status_warning_bg">#FDF0D5</color>
+    <color name="status_error">#C81E3A</color>
+    <color name="status_error_bg">#FDE2E7</color>
+    <color name="status_info">#1D4ED8</color>
+    <color name="status_info_bg">#DDE7FF</color>
+
+    <!-- 상단 헤더 -->
+    <color name="header_grad_start">#E11D48</color>
+    <color name="header_grad_end">#7C3AED</color>
+    <color name="header_subtitle">#FCE3EA</color>
+</resources>

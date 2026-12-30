@@ -71,6 +71,7 @@ class UploadService : Service() {
                     if (item.status != "대기") continue
                     item.status = "업로드 중"
                     item.error = ""
+                    item.progress = 0
                     QueueStore.save(this, items)
                     saveStatus(QueueStore.summary(items))
                     try {
@@ -78,6 +79,8 @@ class UploadService : Service() {
                             notify(notification(msg, item.title, 0, true))
                             saveStatus(QueueStore.summary(items) + "\n" + msg + " · " + item.title)
                         }) { pct ->
+                            item.progress = pct.coerceIn(0, 100)
+                            QueueStore.save(this, items)
                             val overall = ((index * 100 + pct) / items.size)
                             notify(notification(
                                 "전체 $overall% · ${index + 1}/${items.size}개 · 이 영상 $pct%",
@@ -87,6 +90,7 @@ class UploadService : Service() {
                         }
                         item.status = if (uploaded) "완료" else "건너뜀"
                         item.error = ""
+                        item.progress = 100
                     } catch (e: UploadException) {
                         item.status = "실패"
                         item.error = e.detail()

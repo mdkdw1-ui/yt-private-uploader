@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="brand_primary">#FF7A93</color>
+    <color name="brand_on_primary">#4A0012</color>
+    <color name="brand_primary_container">#7A1731</color>
+    <color name="brand_on_primary_container">#FFD9E0</color>
+
+    <color name="brand_secondary">#5ED39A</color>
+    <color name="brand_on_secondary">#003824</color>
+    <color name="brand_secondary_container">#0B4A33</color>
+    <color name="brand_on_secondary_container">#B8F2D6</color>
+
+    <color name="app_background">#0B0D13</color>
+    <color name="app_on_background">#EEF1F7</color>
+    <color name="card_surface">#151924</color>
+    <color name="card_surface_variant">#1F2534</color>
+    <color name="outline_color">#2C3445</color>
+    <color name="text_primary">#EEF1F7</color>
+    <color name="text_secondary">#9AA5BA</color>
+
+    <color name="chip_neutral_bg">#262D3D</color>
+    <color name="chip_neutral_fg">#C4CCDC</color>
+    <color name="status_success">#4ADE80</color>
+    <color name="status_success_bg">#123B26</color>
+    <color name="status_warning">#FBBF24</color>
+    <color name="status_warning_bg">#43320B</color>
+    <color name="status_error">#FF8A9B</color>
+    <color name="status_error_bg">#4A1220</color>
+    <color name="status_info">#7DB0FF</color>
+    <color name="status_info_bg">#17305E</color>
+
+    <color name="header_grad_start">#A3123A</color>
+    <color name="header_grad_end">#3B1C8A</color>
+    <color name="header_subtitle">#F3D5E0</color>
+</resources>

@@ -9,7 +9,8 @@ data class QueueItem(
     var title: String,
     var status: String = "대기", // 대기/업로드 중/완료/건너뜀/실패
     var error: String = "",
-    var target: String = "youtube" // youtube/drive
+    var target: String = "youtube", // youtube/drive
+    var progress: Int = 0 // 현재 항목 업로드 진행률 0~100
 )
 
 object QueueStore {
@@ -23,8 +24,12 @@ object QueueStore {
             val arr = JSONArray(raw)
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
-                list.add(QueueItem(o.getString("uri"), o.getString("title"),
-                    o.optString("status", "대기"), o.optString("error", ""), o.optString("target", "youtube")))
+                list.add(QueueItem(
+                    o.getString("uri"), o.getString("title"),
+                    o.optString("status", "대기"), o.optString("error", ""),
+                    o.optString("target", "youtube"),
+                    o.optInt("progress", 0).coerceIn(0, 100)
+                ))
             }
         } catch (_: Exception) { }
         return list
@@ -34,7 +39,8 @@ object QueueStore {
         val arr = JSONArray()
         items.take(MAX).forEach {
             arr.put(JSONObject().apply {
-                put("uri", it.uri); put("title", it.title); put("status", it.status); put("error", it.error); put("target", it.target)
+                put("uri", it.uri); put("title", it.title); put("status", it.status)
+                put("error", it.error); put("target", it.target); put("progress", it.progress)
             })
         }
         context.getSharedPreferences("upload", Context.MODE_PRIVATE).edit()
